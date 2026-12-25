@@ -47,8 +47,6 @@ public class MainActivity extends Activity {
     private static final int REQ_SAVE_REPORT = 7002;
 
     private Spinner devices;
-    private TextView output;
-    private ScrollView logScroll;
     private TextView statusView;
     private ProgressBar readProgress;
     private MaterialButton refreshButton;
@@ -161,37 +159,6 @@ public class MainActivity extends Activity {
 
         saveButton.setOnClickListener(v -> saveReport());
         copyButton.setOnClickListener(v -> copyReport());
-
-        MaterialCardView logCard = card();
-        LinearLayout logContent = column();
-        logContent.setPadding(dp(16), dp(12), dp(16), dp(12));
-
-        TextView logTitle = new TextView(this);
-        logTitle.setText("ЖУРНАЛ");
-        logTitle.setTextColor(getColor(R.color.md_secondary));
-        logTitle.setTextSize(12);
-        logContent.addView(logTitle);
-
-        output = new TextView(this);
-        output.setTextColor(getColor(R.color.md_on_surface));
-        output.setTextSize(12);
-        output.setTypeface(android.graphics.Typeface.MONOSPACE);
-        output.setTextIsSelectable(true);
-        output.setText("Ожидание. Выбери уже сопряжённый пульт и нажми подключение.\n");
-        logScroll = new ScrollView(this);
-        logScroll.setFillViewport(true);
-        logScroll.setVerticalScrollBarEnabled(true);
-        logScroll.setScrollbarFadingEnabled(false);
-        logScroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
-        if (Build.VERSION.SDK_INT >= 29) {
-            logScroll.setVerticalScrollbarPosition(View.SCROLLBAR_POSITION_RIGHT);
-        }
-        logScroll.addView(output);
-        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-1, 0, 1);
-        scrollLp.topMargin = dp(10);
-        logContent.addView(logScroll, scrollLp);
-        logCard.addView(logContent);
-        root.addView(logCard, new LinearLayout.LayoutParams(-1, 0, 1));
 
         setContentView(root);
         log("BLE RC Tool " + BuildConfig.VERSION_NAME + " (code " + BuildConfig.VERSION_CODE +
@@ -715,13 +682,8 @@ public class MainActivity extends Activity {
         String entry = stamp + "  " + line;
         report.append(entry).append('\n');
         runOnUiThread(() -> {
-            if (output != null) {
-                output.append(entry + "\n");
-                if (copyButton != null) copyButton.setEnabled(report.length() > 0);
-                if (logScroll != null) {
-                    logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
-                }
-            }
+            if (copyButton != null) copyButton.setEnabled(report.length() > 0);
+            if (saveButton != null && !reading) saveButton.setEnabled(report.length() > 0);
         });
     }
 
