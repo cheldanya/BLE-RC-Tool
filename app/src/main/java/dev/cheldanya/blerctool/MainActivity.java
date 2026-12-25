@@ -211,7 +211,11 @@ public class MainActivity extends Activity {
         };
         int[] colors = new int[] { pressed, focused, disabled, normal };
         button.setBackgroundTintList(new ColorStateList(states, colors));
-        button.setTextColor(getColor(primary ? R.color.md_on_primary_container : R.color.md_on_surface));
+        button.setTextColor(new ColorStateList(states, primary
+            ? new int[] { getColor(R.color.md_on_primary), getColor(R.color.md_on_primary),
+                getColor(R.color.md_secondary), getColor(R.color.md_on_primary_container) }
+            : new int[] { getColor(R.color.md_background), getColor(R.color.md_background),
+                getColor(R.color.md_secondary), getColor(R.color.md_on_surface) }));
         button.setStrokeWidth(dp(2));
         button.setStrokeColor(new ColorStateList(states, new int[] {
             getColor(R.color.md_primary), getColor(R.color.md_primary),
