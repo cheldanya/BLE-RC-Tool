@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCallback;
 import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -50,6 +51,7 @@ public class MainActivity extends Activity {
     private ProgressBar readProgress;
     private MaterialButton refreshButton;
     private MaterialButton connectButton;
+    private MaterialButton uapiButton;
     private MaterialButton saveButton;
     private final List<BluetoothDevice> bonded = new ArrayList<>();
     private final ArrayDeque<BluetoothGattCharacteristic> readQueue = new ArrayDeque<>();
@@ -57,6 +59,8 @@ public class MainActivity extends Activity {
     private final StringBuilder report = new StringBuilder();
     private String pendingReport;
     private boolean reading = false;
+    private boolean uapiMode = false;
+    private SonyUapiReader uapiReader;
     private int readTotal = 0;
     private int readFinished = 0;
     private int readSucceeded = 0;
@@ -80,7 +84,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Диагностика Sony BLE Remote · READ ONLY");
+        subtitle.setText("Sony BLE Remote · GATT READ + UAPI READ ONLY");
         subtitle.setTextColor(getColor(R.color.md_secondary));
         subtitle.setTextSize(14);
         LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(-1, -2);
@@ -133,6 +137,10 @@ public class MainActivity extends Activity {
         connectButton = button("Подключить и прочитать GATT", true);
         root.addView(connectButton, withBottomMargin(connectButton, 8));
         connectButton.setOnClickListener(v -> connectSelected());
+
+        uapiButton = button("Прочитать конфигурацию UAPI", false);
+        root.addView(uapiButton, withBottomMargin(uapiButton, 8));
+        uapiButton.setOnClickListener(v -> startUapiRead());
 
         saveButton = button("Сохранить отчёт в файл", false);
         root.addView(saveButton, withBottomMargin(saveButton, 14));
@@ -298,24 +306,66 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void startUapiRead() {
+        if (bonded.isEmpty() || devices.getSelectedItemPosition() >= bonded.size()) {
+            log("Сначала выбери сопряжённый пульт.");
+            return;
+        }
+        closeGatt();
+        resetReadCounters();
+        reading = true;
+        uapiMode = true;
+        uapiReader = null;
+        setOperationState("UAPI READ ONLY · подключение…", 0, true);
+        BluetoothDevice device = bonded.get(devices.getSelectedItemPosition());
+        try {
+            log("\n=== STRICT UAPI READ-ONLY ===");
+            log("Подключение к " + device.getAddress() + "; никаких UAPI-команд до проверки UUG/CCCD.");
+            gatt = device.connectGatt(this, false, callback, BluetoothDevice.TRANSPORT_LE);
+            if (gatt == null) {
+                uapiMode = false;
+                reading = false;
+                setOperationState("Не удалось создать UAPI GATT-подключение", 0, false);
+            }
+        } catch (SecurityException e) {
+            uapiMode = false;
+            reading = false;
+            setOperationState("Нет разрешения Bluetooth", 0, false);
+            log("UAPI connection permission error: " + e);
+        }
+    }
+
     private final BluetoothGattCallback callback = new BluetoothGattCallback() {
         @Override public void onConnectionStateChange(BluetoothGatt source, int status, int newState) {
             runOnUiThread(() -> {
                 log("Connection state: status=" + status + ", state=" + stateName(newState));
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     log("GATT connection failed.");
-                    reading = false;
-                    setOperationState("Ошибка подключения · GATT " + status, 0, false);
+                    if (uapiMode && uapiReader != null) {
+                        uapiReader.onDisconnected();
+                    } else {
+                        reading = false;
+                        uapiMode = false;
+                        setOperationState("Ошибка подключения · GATT " + status, 0, false);
+                    }
                     return;
                 }
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    setOperationState("Подключено · поиск GATT-служб…", 0, true);
+                    setOperationState(uapiMode ? "UAPI · поиск службы Sony UUG…" : "Подключено · поиск GATT-служб…", 0, true);
                     log("Подключено. Запрашиваю обнаружение служб...");
-                    source.discoverServices();
+                    if (!source.discoverServices()) {
+                        if (uapiMode && uapiReader != null) uapiReader.onDisconnected();
+                        else setOperationState("Не удалось запустить обнаружение GATT-служб", 0, false);
+                    }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    reading = false;
                     readQueue.clear();
-                    setOperationState("Соединение разорвано", readProgress == null ? 0 : readProgress.getProgress(), false);
+                    if (uapiMode && uapiReader != null) {
+                        uapiReader.onDisconnected();
+                    } else {
+                        reading = false;
+                        uapiMode = false;
+                        setOperationState("Соединение разорвано", readProgress == null ? 0 : readProgress.getProgress(), false);
+                    }
                 }
             });
         }
@@ -324,7 +374,31 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     log("Service discovery error: " + status);
-                    setOperationState("Ошибка обнаружения служб · " + status, 0, false);
+                    if (uapiMode && uapiReader != null) uapiReader.onDisconnected();
+                    else setOperationState("Ошибка обнаружения служб · " + status, 0, false);
+                    return;
+                }
+                if (uapiMode) {
+                    BluetoothGattService uug = source.getService(UUID.fromString(
+                        "2141e100-213a-11e6-b67b-9e71128cae77"));
+                    uapiReader = new SonyUapiReader(new SonyUapiReader.Listener() {
+                        @Override public void onLog(String message) {
+                            log(message);
+                        }
+                        @Override public void onComplete(boolean success, String message) {
+                            runOnUiThread(() -> {
+                                reading = false;
+                                uapiMode = false;
+                                setOperationState(message, success ? 100 : 0, false);
+                            });
+                        }
+                    });
+                    if (uug == null) {
+                        log("UAPI остановлен: служба Sony UUG 2141e100 не обнаружена.");
+                        uapiReader.onDisconnected();
+                    } else {
+                        uapiReader.start(source, uug);
+                    }
                     return;
                 }
                 log("\n=== GATT SERVICES ===");
@@ -378,6 +452,31 @@ public class MainActivity extends Activity {
                     "Чтение GATT · 0 из " + readTotal, 0, true);
                 readNext();
             });
+        }
+
+        @Override public void onDescriptorWrite(BluetoothGatt source,
+                BluetoothGattDescriptor descriptor, int status) {
+            if (uapiMode && uapiReader != null) uapiReader.onDescriptorWrite(descriptor, status);
+        }
+
+        @Override public void onCharacteristicWrite(BluetoothGatt source,
+                BluetoothGattCharacteristic characteristic, int status) {
+            if (uapiMode && uapiReader != null) uapiReader.onCharacteristicWrite(characteristic, status);
+        }
+
+        @Override public void onCharacteristicChanged(BluetoothGatt source,
+                BluetoothGattCharacteristic characteristic) {
+            if (uapiMode && uapiReader != null) {
+                byte[] value = characteristic.getValue();
+                uapiReader.onCharacteristicChanged(characteristic, value == null ? null : value.clone());
+            }
+        }
+
+        @Override public void onCharacteristicChanged(BluetoothGatt source,
+                BluetoothGattCharacteristic characteristic, byte[] value) {
+            if (uapiMode && uapiReader != null) {
+                uapiReader.onCharacteristicChanged(characteristic, value == null ? null : value.clone());
+            }
         }
 
         @Override public void onCharacteristicRead(BluetoothGatt source,
@@ -467,6 +566,10 @@ public class MainActivity extends Activity {
             if (connectButton != null) {
                 connectButton.setEnabled(!busy);
                 connectButton.setText(busy ? "Выполняется…" : "Подключить и прочитать GATT");
+            }
+            if (uapiButton != null) {
+                uapiButton.setEnabled(!busy);
+                uapiButton.setText(busy ? "UAPI выполняется…" : "Прочитать конфигурацию UAPI");
             }
             if (refreshButton != null) refreshButton.setEnabled(!busy);
             if (saveButton != null) saveButton.setEnabled(!busy && report.length() > 0);
@@ -564,6 +667,11 @@ public class MainActivity extends Activity {
     }
 
     private void closeGatt() {
+        if (uapiReader != null) {
+            uapiReader.cancel();
+            uapiReader = null;
+        }
+        uapiMode = false;
         if (gatt != null) {
             try { gatt.disconnect(); gatt.close(); } catch (SecurityException ignored) {}
             gatt = null;
