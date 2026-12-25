@@ -393,8 +393,8 @@ final class SonyUapiReader {
         }
 
         if (request.command == 0x01) {
-            if (response != 0x01 || payload.length < 3 || (payload[1] & 0xff) != 0x09 ||
-                ((payload[0] & 0xc0) != 0)) {
+            if (response != 0x01 || payload.length < 3 || payload.length > 6 ||
+                (payload[1] & 0xff) != 0x09 || ((payload[0] & 0xc0) != 0)) {
                 fail("Ответ параметра 9 не прошёл проверку формата.");
                 return;
             }
@@ -440,7 +440,7 @@ final class SonyUapiReader {
 
         if (request.command == 0x4c) {
             int requestedId = u16le(request.payload, 0);
-            if (response != 0x4d || payload.length < 2 || payload.length > MAX_RECORD_BYTES + 2 ||
+            if (response != 0x4d || payload.length < 2 || payload.length > MAX_RECORD_BYTES ||
                 u16le(payload, 0) != requestedId) {
                 fail("Ответ записи 0x" + String.format(Locale.US, "%04X", requestedId) +
                     " не прошёл проверку ID/размера.");
