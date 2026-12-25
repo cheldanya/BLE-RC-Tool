@@ -267,6 +267,19 @@ public class MainActivity extends Activity {
                     for (BluetoothGattCharacteristic c : service.getCharacteristics()) {
                         int p = c.getProperties();
                         log("  CHAR " + c.getUuid() + " properties=" + properties(p));
+
+                        // Android protects parts of the HID service (0x1812) with
+                        // BLUETOOTH_PRIVILEGED. Attempting these reads can leave the
+                        // GATT client unable to start subsequent reads on some stacks.
+                        if (service.getUuid().equals(UUID.fromString(
+                                "00001812-0000-1000-8000-00805f9b34fb"))) {
+                            if ((p & BluetoothGattCharacteristic.PROPERTY_READ) != 0) {
+                                log("  SKIP READ " + c.getUuid() +
+                                    " — HID service is Android-privileged.");
+                            }
+                            continue;
+                        }
+
                         if ((p & BluetoothGattCharacteristic.PROPERTY_READ) != 0) readQueue.add(c);
                     }
                 }
