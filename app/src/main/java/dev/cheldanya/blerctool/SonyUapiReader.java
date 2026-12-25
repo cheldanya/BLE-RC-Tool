@@ -4,7 +4,6 @@ import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCharacteristic;
 import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
-import android.bluetooth.BluetoothStatusCodes;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -196,7 +195,7 @@ final class SonyUapiReader {
         try {
             if (Build.VERSION.SDK_INT >= 33) {
                 int result = gatt.writeDescriptor(cccd, value);
-                if (result != BluetoothStatusCodes.SUCCESS) {
+                if (result != 0) {
                     cancelTimeout();
                     if ("disable".equals(currentOperation)) {
                         log("Не удалось поставить CCCD disable в очередь: status=" + result);
@@ -263,7 +262,7 @@ final class SonyUapiReader {
             if (Build.VERSION.SDK_INT >= 33) {
                 int result = gatt.writeCharacteristic(writeCharacteristic, packet,
                     BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
-                queued = result == BluetoothStatusCodes.SUCCESS;
+                queued = result == 0;
                 if (!queued) log("UAPI writeCharacteristic queue status=" + result);
             } else {
                 writeCharacteristic.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
