@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -19,6 +20,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -43,12 +45,21 @@ public class MainActivity extends Activity {
 
     private Spinner devices;
     private TextView output;
+    private TextView statusView;
+    private ProgressBar readProgress;
+    private MaterialButton refreshButton;
+    private MaterialButton connectButton;
+    private MaterialButton saveButton;
     private final List<BluetoothDevice> bonded = new ArrayList<>();
     private final ArrayDeque<BluetoothGattCharacteristic> readQueue = new ArrayDeque<>();
     private BluetoothGatt gatt;
     private final StringBuilder report = new StringBuilder();
     private String pendingReport;
     private boolean reading = false;
+    private int readTotal = 0;
+    private int readFinished = 0;
+    private int readSucceeded = 0;
+    private int readSkipped = 0;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -76,6 +87,25 @@ public class MainActivity extends Activity {
         subtitleLp.bottomMargin = dp(16);
         root.addView(subtitle, subtitleLp);
 
+        MaterialCardView statusCard = card();
+        LinearLayout statusContent = column();
+        statusContent.setPadding(dp(16), dp(12), dp(16), dp(12));
+        statusView = new TextView(this);
+        statusView.setText("Ожидание подключения");
+        statusView.setTextColor(getColor(R.color.md_on_surface));
+        statusView.setTextSize(15);
+        statusView.setTypeface(null, android.graphics.Typeface.BOLD);
+        statusContent.addView(statusView);
+        readProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        readProgress.setIndeterminate(false);
+        readProgress.setMax(100);
+        readProgress.setProgress(0);
+        LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(-1, dp(8));
+        progressLp.topMargin = dp(10);
+        statusContent.addView(readProgress, progressLp);
+        statusCard.addView(statusContent);
+        root.addView(statusCard, withBottomMargin(statusCard, 14));
+
         MaterialCardView deviceCard = card();
         LinearLayout deviceContent = column();
         deviceContent.setPadding(dp(16), dp(14), dp(16), dp(14));
@@ -95,17 +125,17 @@ public class MainActivity extends Activity {
         deviceCard.addView(deviceContent);
         root.addView(deviceCard, withBottomMargin( deviceCard, 14));
 
-        MaterialButton refresh = button("Обновить список устройств", false);
-        root.addView(refresh, withBottomMargin(refresh, 8));
-        refresh.setOnClickListener(v -> refreshBonded());
+        refreshButton = button("Обновить список устройств", false);
+        root.addView(refreshButton, withBottomMargin(refreshButton, 8));
+        refreshButton.setOnClickListener(v -> refreshBonded());
 
-        MaterialButton connect = button("Подключить и прочитать GATT", true);
-        root.addView(connect, withBottomMargin(connect, 8));
-        connect.setOnClickListener(v -> connectSelected());
+        connectButton = button("Подключить и прочитать GATT", true);
+        root.addView(connectButton, withBottomMargin(connectButton, 8));
+        connectButton.setOnClickListener(v -> connectSelected());
 
-        MaterialButton save = button("Сохранить отчёт в файл", false);
-        root.addView(save, withBottomMargin(save, 14));
-        save.setOnClickListener(v -> saveReport());
+        saveButton = button("Сохранить отчёт в файл", false);
+        root.addView(saveButton, withBottomMargin(saveButton, 14));
+        saveButton.setOnClickListener(v -> saveReport());
 
         MaterialCardView logCard = card();
         LinearLayout logContent = column();
@@ -169,9 +199,26 @@ public class MainActivity extends Activity {
         button.setInsetBottom(0);
         button.setFocusable(true);
         button.setFocusableInTouchMode(true);
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-            getColor(primary ? R.color.md_primary_container : R.color.md_surface_container_high)));
+        int normal = getColor(primary ? R.color.md_primary_container : R.color.md_surface_container_high);
+        int focused = getColor(primary ? R.color.md_primary : R.color.md_secondary);
+        int pressed = getColor(primary ? R.color.md_primary : R.color.md_outline);
+        int disabled = getColor(R.color.md_surface_container);
+        int[][] states = new int[][] {
+            new int[] { android.R.attr.state_enabled, android.R.attr.state_pressed },
+            new int[] { android.R.attr.state_enabled, android.R.attr.state_focused },
+            new int[] { -android.R.attr.state_enabled },
+            new int[] {}
+        };
+        int[] colors = new int[] { pressed, focused, disabled, normal };
+        button.setBackgroundTintList(new ColorStateList(states, colors));
         button.setTextColor(getColor(primary ? R.color.md_on_primary_container : R.color.md_on_surface));
+        button.setStrokeWidth(dp(2));
+        button.setStrokeColor(new ColorStateList(states, new int[] {
+            getColor(R.color.md_primary), getColor(R.color.md_primary),
+            getColor(R.color.md_outline), getColor(R.color.md_outline)
+        }));
+        button.setRippleColor(ColorStateList.valueOf(getColor(R.color.md_primary)));
+        button.setElevation(dp(2));
         return button;
     }
 
@@ -227,12 +274,16 @@ public class MainActivity extends Activity {
             return;
         }
         closeGatt();
+        resetReadCounters();
+        setOperationState("Подключение к пульту…", 0, true);
         BluetoothDevice device = bonded.get(devices.getSelectedItemPosition());
         try {
             log("Подключение к " + device.getAddress() + " (LE transport)...");
             gatt = device.connectGatt(this, false, callback, BluetoothDevice.TRANSPORT_LE);
+            if (gatt == null) setOperationState("Не удалось создать GATT-подключение", 0, false);
         } catch (SecurityException e) {
             log("Ошибка доступа Bluetooth: " + e);
+            setOperationState("Ошибка доступа Bluetooth", 0, false);
         }
     }
 
@@ -242,14 +293,18 @@ public class MainActivity extends Activity {
                 log("Connection state: status=" + status + ", state=" + stateName(newState));
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     log("GATT connection failed.");
+                    reading = false;
+                    setOperationState("Ошибка подключения · GATT " + status, 0, false);
                     return;
                 }
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    setOperationState("Подключено · поиск GATT-служб…", 0, true);
                     log("Подключено. Запрашиваю обнаружение служб...");
                     source.discoverServices();
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     reading = false;
                     readQueue.clear();
+                    setOperationState("Соединение разорвано", readProgress == null ? 0 : readProgress.getProgress(), false);
                 }
             });
         }
@@ -258,6 +313,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     log("Service discovery error: " + status);
+                    setOperationState("Ошибка обнаружения служб · " + status, 0, false);
                     return;
                 }
                 log("\n=== GATT SERVICES ===");
@@ -288,8 +344,14 @@ public class MainActivity extends Activity {
                     }
                 }
                 log("\n=== READ-ONLY CHARACTERISTIC READS ===");
-                log("В очереди READ-характеристик: " + readQueue.size());
+                readTotal = readQueue.size();
+                readFinished = 0;
+                readSucceeded = 0;
+                readSkipped = 0;
+                log("В очереди READ-характеристик: " + readTotal);
                 reading = true;
+                setOperationState(readTotal == 0 ? "Чтение завершено · доступных READ нет" :
+                    "Чтение GATT · 0 из " + readTotal, 0, true);
                 readNext();
             });
         }
@@ -301,6 +363,9 @@ public class MainActivity extends Activity {
                 log("READ " + characteristic.getUuid() + " status=" + status +
                     (status == BluetoothGatt.GATT_SUCCESS ? " value=" + hex(value) +
                     " text=\"" + printable(value) + "\"" : ""));
+                readFinished++;
+                if (status == BluetoothGatt.GATT_SUCCESS) readSucceeded++; else readSkipped++;
+                updateReadProgress();
                 readNext();
             });
         }
@@ -311,6 +376,9 @@ public class MainActivity extends Activity {
                 log("READ " + characteristic.getUuid() + " status=" + status +
                     (status == BluetoothGatt.GATT_SUCCESS ? " value=" + hex(value) +
                     " text=\"" + printable(value) + "\"" : ""));
+                readFinished++;
+                if (status == BluetoothGatt.GATT_SUCCESS) readSucceeded++; else readSkipped++;
+                updateReadProgress();
                 readNext();
             });
         }
@@ -325,7 +393,10 @@ public class MainActivity extends Activity {
             BluetoothGattCharacteristic c = readQueue.poll();
             if (c == null) {
                 reading = false;
-                log("Чтение завершено. Недоступные характеристики пропущены; записей не выполнялось.");
+                log("Чтение завершено. Успешно: " + readSucceeded + ", пропущено/ошибок: " +
+                    readSkipped + ". Записей не выполнялось.");
+                setOperationState("ЧТЕНИЕ ЗАВЕРШЕНО · " + readSucceeded + "/" + readTotal +
+                    " успешно · " + readSkipped + " пропущено", 100, false);
                 return;
             }
 
@@ -335,14 +406,54 @@ public class MainActivity extends Activity {
                     return;
                 }
                 log("Не удалось начать READ " + c.getUuid() + "; пропускаю.");
+                readFinished++;
+                readSkipped++;
+                updateReadProgress();
             } catch (SecurityException e) {
                 log("READ permission error для " + c.getUuid() + "; пропускаю характеристику: " +
                     e.getMessage());
+                readFinished++;
+                readSkipped++;
+                updateReadProgress();
             }
         }
     }
 
+    private void resetReadCounters() {
+        readTotal = 0;
+        readFinished = 0;
+        readSucceeded = 0;
+        readSkipped = 0;
+    }
+
+    private void updateReadProgress() {
+        int percent = readTotal == 0 ? 0 : Math.min(100, readFinished * 100 / readTotal);
+        String label = "Чтение GATT · " + readFinished + " из " + readTotal +
+            " · успешно " + readSucceeded + " · пропущено " + readSkipped;
+        setOperationState(label, percent, true);
+    }
+
+    private void setOperationState(String message, int percent, boolean busy) {
+        runOnUiThread(() -> {
+            if (statusView != null) statusView.setText(message);
+            if (readProgress != null) {
+                readProgress.setIndeterminate(busy && percent == 0 && message.contains("…"));
+                readProgress.setProgress(Math.max(0, Math.min(100, percent)));
+            }
+            if (connectButton != null) {
+                connectButton.setEnabled(!busy);
+                connectButton.setText(busy ? "Выполняется…" : "Подключить и прочитать GATT");
+            }
+            if (refreshButton != null) refreshButton.setEnabled(!busy);
+            if (saveButton != null) saveButton.setEnabled(!busy && report.length() > 0);
+        });
+    }
+
     private void saveReport() {
+        if (reading) {
+            Toast.makeText(this, "Дождись завершения чтения", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (report.length() == 0) {
             Toast.makeText(this, "Пока нечего сохранять", Toast.LENGTH_SHORT).show();
             return;
@@ -371,6 +482,7 @@ public class MainActivity extends Activity {
             stream.write(pendingReport.getBytes(StandardCharsets.UTF_8));
             stream.flush();
             Toast.makeText(this, "Отчёт сохранён", Toast.LENGTH_LONG).show();
+            setOperationState("Отчёт сохранён", readProgress == null ? 100 : readProgress.getProgress(), false);
         } catch (Exception e) {
             Toast.makeText(this, "Ошибка сохранения: " + e.getMessage(), Toast.LENGTH_LONG).show();
         } finally {
