@@ -45,6 +45,7 @@ public class MainActivity extends Activity {
 
     private Spinner devices;
     private TextView output;
+    private ScrollView logScroll;
     private TextView statusView;
     private ProgressBar readProgress;
     private MaterialButton refreshButton;
@@ -153,12 +154,18 @@ public class MainActivity extends Activity {
         output.setTypeface(android.graphics.Typeface.MONOSPACE);
         output.setTextIsSelectable(true);
         output.setText("Ожидание. Выбери уже сопряжённый пульт и нажми подключение.\n");
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.addView(output);
+        logScroll = new ScrollView(this);
+        logScroll.setFillViewport(true);
+        logScroll.setVerticalScrollBarEnabled(true);
+        logScroll.setScrollbarFadingEnabled(false);
+        logScroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
+        if (Build.VERSION.SDK_INT >= 29) {
+            logScroll.setVerticalScrollbarPosition(View.SCROLLBAR_POSITION_RIGHT);
+        }
+        logScroll.addView(output);
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-1, 0, 1);
         scrollLp.topMargin = dp(10);
-        logContent.addView(scroll, scrollLp);
+        logContent.addView(logScroll, scrollLp);
         logCard.addView(logContent);
         root.addView(logCard, new LinearLayout.LayoutParams(-1, 0, 1));
 
@@ -547,7 +554,12 @@ public class MainActivity extends Activity {
         String entry = stamp + "  " + line;
         report.append(entry).append('\n');
         runOnUiThread(() -> {
-            if (output != null) output.append(entry + "\n");
+            if (output != null) {
+                output.append(entry + "\n");
+                if (logScroll != null) {
+                    logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+                }
+            }
         });
     }
 
