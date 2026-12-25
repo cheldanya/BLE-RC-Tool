@@ -479,7 +479,13 @@ public class MainActivity extends Activity {
             byte[] value = characteristic.getValue();
             byte[] copy = value == null ? null : value.clone();
             runOnUiThread(() -> {
-                if (uapiMode && uapiReader != null) uapiReader.onCharacteristicChanged(characteristic, copy);
+                if (uapiMode && uapiReader != null) {
+                    if (characteristic != null && !characteristic.getUuid().toString().equals(
+                            "2141e101-213a-11e6-b67b-9e71128cae77")) {
+                        log("UAPI callback от другой характеристики: " + characteristic.getUuid());
+                    }
+                    uapiReader.onCharacteristicChanged(characteristic, copy);
+                }
             });
         }
 
@@ -487,7 +493,13 @@ public class MainActivity extends Activity {
                 BluetoothGattCharacteristic characteristic, byte[] value) {
             byte[] copy = value == null ? null : value.clone();
             runOnUiThread(() -> {
-                if (uapiMode && uapiReader != null) uapiReader.onCharacteristicChanged(characteristic, copy);
+                if (uapiMode && uapiReader != null) {
+                    if (characteristic != null && !characteristic.getUuid().toString().equals(
+                            "2141e101-213a-11e6-b67b-9e71128cae77")) {
+                        log("UAPI callback от другой характеристики: " + characteristic.getUuid());
+                    }
+                    uapiReader.onCharacteristicChanged(characteristic, copy);
+                }
             });
         }
 
