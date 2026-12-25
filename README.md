@@ -41,6 +41,6 @@ Open in Android Studio (JDK 17), or run **Actions → Build read-only APK** and 
 3. Select `SONY TV VRC 001`.
 4. Use **Connect and read GATT** for passive characteristic inspection.
 5. Use **Safe UAPI probe** only for the staged session/parameter/list test.
-6. Export the report for protocol review.
+6. Export the report for protocol review, or use **Copy report** to copy the full log directly to the clipboard. The report header records the app version and Android build.
 
 The remote must already be paired.
