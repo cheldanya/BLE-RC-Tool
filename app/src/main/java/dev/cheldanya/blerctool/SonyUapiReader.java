@@ -33,6 +33,7 @@ final class SonyUapiReader {
 
     private static final UUID SERVICE_UUID = UUID.fromString("2141e100-213a-11e6-b67b-9e71128cae77");
     private static final UUID NOTIFY_UUID = UUID.fromString("2141e101-213a-11e6-b67b-9e71128cae77");
+    private static final UUID SECONDARY_NOTIFY_UUID = UUID.fromString("2141e103-213a-11e6-b67b-9e71128cae77");
     private static final UUID WRITE_UUID = UUID.fromString("2141e102-213a-11e6-b67b-9e71128cae77");
     private static final UUID CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
 
@@ -50,8 +51,14 @@ final class SonyUapiReader {
 
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic notifyCharacteristic;
+    private BluetoothGattCharacteristic secondaryNotifyCharacteristic;
     private BluetoothGattCharacteristic writeCharacteristic;
-    private BluetoothGattDescriptor cccd;
+    private BluetoothGattDescriptor pendingCccd;
+    private final List<BluetoothGattCharacteristic> notifyTargets = new ArrayList<>();
+    private final List<BluetoothGattCharacteristic> enabledNotifyTargets = new ArrayList<>();
+    private final List<BluetoothGattDescriptor> disableDescriptors = new ArrayList<>();
+    private int notifyEnableIndex;
+    private int notifyDisableIndex;
 
     private boolean active;
     private boolean sessionOpen;
@@ -91,67 +98,86 @@ final class SonyUapiReader {
         }
         gatt = connectedGatt;
         notifyCharacteristic = service.getCharacteristic(NOTIFY_UUID);
+        secondaryNotifyCharacteristic = service.getCharacteristic(SECONDARY_NOTIFY_UUID);
         writeCharacteristic = service.getCharacteristic(WRITE_UUID);
 
         if (notifyCharacteristic == null || writeCharacteristic == null) {
-            finish(false, "UAPI остановлен: отсутствует ожидаемая характеристика NOTIFY/WRITE.");
+            finish(false, "UAPI остановлен: отсутствует обязательная характеристика e101 NOTIFY или e102 WRITE.");
             return false;
         }
         int notifyProps = notifyCharacteristic.getProperties();
         int writeProps = writeCharacteristic.getProperties();
         if ((notifyProps & BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0) {
-            finish(false, "UAPI остановлен: входящая характеристика не объявляет NOTIFY.");
+            finish(false, "UAPI остановлен: e101 не объявляет NOTIFY.");
             return false;
         }
         if ((writeProps & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) == 0) {
-            finish(false, "UAPI остановлен: исходящая характеристика не объявляет WRITE_NO_RESPONSE.");
+            finish(false, "UAPI остановлен: e102 не объявляет WRITE_NO_RESPONSE.");
             return false;
         }
-        cccd = notifyCharacteristic.getDescriptor(CCCD_UUID);
-        if (cccd == null) {
-            finish(false, "UAPI остановлен: CCCD дескриптор не найден.");
+
+        notifyTargets.clear();
+        enabledNotifyTargets.clear();
+        disableDescriptors.clear();
+        addNotifyTarget(notifyCharacteristic, true);
+        addNotifyTarget(secondaryNotifyCharacteristic, false);
+        if (notifyTargets.isEmpty()) {
+            finish(false, "UAPI остановлен: не найдено ни одной доступной NOTIFY-характеристики.");
             return false;
         }
 
         log("UAPI: найдена служба " + SERVICE_UUID);
-        log("UAPI RX: " + NOTIFY_UUID + " (NOTIFY), TX: " + WRITE_UUID + " (WRITE_NO_RESPONSE)");
+        log("UAPI TX: " + WRITE_UUID + " (WRITE_NO_RESPONSE)");
+        log("UAPI NOTIFY targets: " + notifyTargets.size() +
+            " · e101 обязательный, e103 диагностический");
         log("UAPI allowlist включён; произвольные команды и payload недоступны.");
-
-        try {
-            if (!gatt.setCharacteristicNotification(notifyCharacteristic, true)) {
-                fail("Android не включил локальную подписку на UAPI NOTIFY.");
-                return false;
-            }
-            notificationsEnabled = true;
-            writeCccd(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE, "включение NOTIFY");
-            return true;
-        } catch (SecurityException e) {
-            fail("Нет доступа к GATT NOTIFY: " + e.getMessage());
-            return false;
-        }
+        notifyEnableIndex = 0;
+        enableNextNotification();
+        return true;
     }
 
     void onDescriptorWrite(BluetoothGattDescriptor descriptor, int status) {
-        if (!active || descriptor != cccd) return;
+        if (!active || descriptor != pendingCccd) return;
+        cancelTimeout();
+
         if ("disable".equals(currentOperation)) {
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                finishResult();
-            } else {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
                 log("Предупреждение: CCCD disable завершился с GATT status=" + status);
                 forceDisconnect = true;
-                finishResult();
             }
+            currentOperation = "";
+            notifyDisableIndex++;
+            disableNextNotification();
             return;
         }
+
         if (!"enable".equals(currentOperation)) return;
-        cancelTimeout();
+        currentOperation = "";
+        BluetoothGattCharacteristic target = notifyEnableIndex < notifyTargets.size()
+            ? notifyTargets.get(notifyEnableIndex) : null;
+
         if (status != BluetoothGatt.GATT_SUCCESS) {
-            fail("Не удалось включить UAPI NOTIFY, GATT status=" + status);
+            log("CCCD enable для " + (target == null ? "(unknown)" : target.getUuid()) +
+                " завершился с GATT status=" + status);
+            if (target == notifyCharacteristic) {
+                fail("Не удалось включить обязательный UAPI NOTIFY e101, GATT status=" + status);
+                return;
+            }
+            if (target != null) {
+                try { gatt.setCharacteristicNotification(target, false); }
+                catch (SecurityException ignored) {}
+            }
+            notifyEnableIndex++;
+            enableNextNotification();
             return;
         }
-        currentOperation = "";
-        log("UAPI NOTIFY включён; открываю служебную сессию 0x41.");
-        sendRequest(0x41, new byte[0], "открытие сессии");
+
+        if (target != null) {
+            enabledNotifyTargets.add(target);
+            log("CCCD NOTIFY включён: " + target.getUuid());
+        }
+        notifyEnableIndex++;
+        enableNextNotification();
     }
 
     void onCharacteristicWrite(BluetoothGattCharacteristic characteristic, int status) {
@@ -170,8 +196,14 @@ final class SonyUapiReader {
     }
 
     void onCharacteristicChanged(BluetoothGattCharacteristic characteristic, byte[] value) {
-        if (!active || characteristic != notifyCharacteristic || value == null) return;
-        log("UAPI NOTIFY raw (" + value.length + " B): " + hex(value));
+        if (!active || value == null) return;
+        if (characteristic != notifyCharacteristic && characteristic != secondaryNotifyCharacteristic) {
+            log("UAPI NOTIFY: callback от неподписанной характеристики " +
+                (characteristic == null ? "(null)" : characteristic.getUuid()));
+            return;
+        }
+        log("UAPI NOTIFY raw [" + characteristic.getUuid() + "] (" +
+            value.length + " B): " + hex(value));
         parseNotification(value);
     }
 
@@ -193,32 +225,120 @@ final class SonyUapiReader {
         }
     }
 
-    private void writeCccd(byte[] value, String operation) {
+    private void addNotifyTarget(BluetoothGattCharacteristic characteristic, boolean required) {
+        if (characteristic == null) {
+            log("UAPI NOTIFY " + (required ? "обязательная e101" : "дополнительная e103") +
+                ": характеристика отсутствует.");
+            if (required) finish(false, "UAPI остановлен: характеристика e101 отсутствует.");
+            return;
+        }
+        int properties = characteristic.getProperties();
+        BluetoothGattDescriptor descriptor = characteristic.getDescriptor(CCCD_UUID);
+        log("UAPI NOTIFY candidate: " + characteristic.getUuid() +
+            " instance=0x" + String.format(Locale.US, "%04X", characteristic.getInstanceId()) +
+            " properties=0x" + String.format(Locale.US, "%02X", properties) +
+            " CCCD=" + (descriptor == null ? "absent" : descriptor.getUuid().toString()));
+        if ((properties & BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0) {
+            log("UAPI NOTIFY пропущен: характеристика не объявляет NOTIFY.");
+            if (required) finish(false, "UAPI остановлен: e101 не поддерживает NOTIFY.");
+            return;
+        }
+        if (descriptor == null) {
+            log("UAPI NOTIFY пропущен: CCCD отсутствует.");
+            if (required) finish(false, "UAPI остановлен: у e101 нет CCCD.");
+            return;
+        }
+        notifyTargets.add(characteristic);
+    }
+
+    private void enableNextNotification() {
+        if (!active) return;
+        if (notifyEnableIndex >= notifyTargets.size()) {
+            notificationsEnabled = !enabledNotifyTargets.isEmpty();
+            StringBuilder enabled = new StringBuilder();
+            for (BluetoothGattCharacteristic characteristic : enabledNotifyTargets) {
+                if (enabled.length() > 0) enabled.append(", ");
+                enabled.append(characteristic.getUuid());
+            }
+            log("UAPI NOTIFY подписки активны: [" + enabled + "].");
+            log("Открываю служебную сессию 0x41.");
+            sendRequest(0x41, new byte[0], "открытие сессии");
+            return;
+        }
+
+        BluetoothGattCharacteristic target = notifyTargets.get(notifyEnableIndex);
+        try {
+            if (!gatt.setCharacteristicNotification(target, true)) {
+                log("Android не включил локальную NOTIFY-подписку для " + target.getUuid());
+                if (target == notifyCharacteristic) {
+                    fail("Android не включил обязательную NOTIFY-подписку e101.");
+                    return;
+                }
+                notifyEnableIndex++;
+                enableNextNotification();
+                return;
+            }
+            pendingCccd = target.getDescriptor(CCCD_UUID);
+            writeCccd(pendingCccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE,
+                "включение NOTIFY " + target.getUuid());
+        } catch (SecurityException e) {
+            if (target == notifyCharacteristic) {
+                fail("Нет доступа к обязательному GATT NOTIFY e101: " + e.getMessage());
+            } else {
+                log("Нет доступа к дополнительному NOTIFY e103: " + e.getMessage());
+                notifyEnableIndex++;
+                enableNextNotification();
+            }
+        }
+    }
+
+    private void writeCccd(BluetoothGattDescriptor descriptor, byte[] value, String operation) {
+        pendingCccd = descriptor;
         currentOperation = operation.contains("disable") ? "disable" : "enable";
         scheduleTimeout("CCCD " + operation);
         try {
             if (Build.VERSION.SDK_INT >= 33) {
-                int result = gatt.writeDescriptor(cccd, value);
+                int result = gatt.writeDescriptor(descriptor, value);
                 if (result != 0) {
                     cancelTimeout();
                     if ("disable".equals(currentOperation)) {
                         log("Не удалось поставить CCCD disable в очередь: status=" + result);
                         forceDisconnect = true;
-                        finishResult();
+                        notifyDisableIndex = disableDescriptors.size();
+                        disableNextNotification();
                     } else {
-                        fail("Не удалось поставить CCCD write в очередь: status=" + result);
+                        BluetoothGattCharacteristic target = notifyTargets.get(notifyEnableIndex);
+                        if (target == notifyCharacteristic) {
+                            fail("Не удалось поставить обязательный CCCD e101 в очередь: status=" + result);
+                        } else {
+                            log("Не удалось поставить дополнительный CCCD e103 в очередь: status=" + result);
+                            try { gatt.setCharacteristicNotification(target, false); }
+                            catch (SecurityException ignored) {}
+                            notifyEnableIndex++;
+                            enableNextNotification();
+                        }
                     }
                 }
             } else {
-                cccd.setValue(value);
-                if (!gatt.writeDescriptor(cccd)) {
+                descriptor.setValue(value);
+                if (!gatt.writeDescriptor(descriptor)) {
                     cancelTimeout();
                     if ("disable".equals(currentOperation)) {
                         log("Не удалось поставить CCCD disable в очередь.");
                         forceDisconnect = true;
-                        finishResult();
+                        notifyDisableIndex = disableDescriptors.size();
+                        disableNextNotification();
                     } else {
-                        fail("Не удалось поставить CCCD write в очередь.");
+                        BluetoothGattCharacteristic target = notifyTargets.get(notifyEnableIndex);
+                        if (target == notifyCharacteristic) {
+                            fail("Не удалось поставить обязательный CCCD e101 в очередь.");
+                        } else {
+                            log("Не удалось поставить дополнительный CCCD e103 в очередь.");
+                            try { gatt.setCharacteristicNotification(target, false); }
+                            catch (SecurityException ignored) {}
+                            notifyEnableIndex++;
+                            enableNextNotification();
+                        }
                     }
                 }
             }
@@ -227,11 +347,34 @@ final class SonyUapiReader {
             if ("disable".equals(currentOperation)) {
                 log("Нет доступа для CCCD disable: " + e.getMessage());
                 forceDisconnect = true;
-                finishResult();
+                notifyDisableIndex = disableDescriptors.size();
+                disableNextNotification();
             } else {
-                fail("Нет доступа для CCCD write: " + e.getMessage());
+                BluetoothGattCharacteristic target = notifyTargets.get(notifyEnableIndex);
+                if (target == notifyCharacteristic) {
+                    fail("Нет доступа для обязательного CCCD e101: " + e.getMessage());
+                } else {
+                    log("Нет доступа для дополнительного CCCD e103: " + e.getMessage());
+                    try { gatt.setCharacteristicNotification(target, false); }
+                    catch (SecurityException ignored) {}
+                    notifyEnableIndex++;
+                    enableNextNotification();
+                }
             }
         }
+    }
+
+    private void disableNextNotification() {
+        if (!active) return;
+        if (notifyDisableIndex >= disableDescriptors.size()) {
+            currentOperation = "";
+            pendingCccd = null;
+            finishResult();
+            return;
+        }
+        BluetoothGattDescriptor descriptor = disableDescriptors.get(notifyDisableIndex);
+        writeCccd(descriptor, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE,
+            "disable NOTIFY " + descriptor.getCharacteristic().getUuid());
     }
 
     private void sendRequest(int command, byte[] payload, String description) {
@@ -507,17 +650,24 @@ final class SonyUapiReader {
         finishSuccess = success;
         finishMessage = message;
         currentOperation = "disable";
+        disableDescriptors.clear();
+        notifyDisableIndex = 0;
         try {
-            if (notificationsEnabled && gatt != null) {
-                gatt.setCharacteristicNotification(notifyCharacteristic, false);
-                notificationsEnabled = false;
+            if (gatt != null) {
+                for (BluetoothGattCharacteristic characteristic : enabledNotifyTargets) {
+                    gatt.setCharacteristicNotification(characteristic, false);
+                    BluetoothGattDescriptor descriptor = characteristic.getDescriptor(CCCD_UUID);
+                    if (descriptor != null) disableDescriptors.add(descriptor);
+                }
             }
-            if (cccd != null && gatt != null) {
-                writeCccd(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE, "disable NOTIFY");
+            notificationsEnabled = false;
+            if (gatt != null && !disableDescriptors.isEmpty()) {
+                disableNextNotification();
                 return;
             }
         } catch (SecurityException e) {
-            log("Не удалось выключить локальную NOTIFY-подписку: " + e.getMessage());
+            log("Не удалось выключить локальные NOTIFY-подписки: " + e.getMessage());
+            forceDisconnect = true;
         }
         finish(success, message);
     }
