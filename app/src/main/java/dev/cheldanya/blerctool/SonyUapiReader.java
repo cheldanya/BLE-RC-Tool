@@ -39,6 +39,9 @@ final class SonyUapiReader {
 
     private static final int FEATURE = 0x13;
     private static final int MAX_RECORDS = 64;
+    // First TX800P contact is deliberately limited to session + scalar/list reads.
+    // Enable record bodies only after reviewing a successful probe report.
+    private static final boolean READ_RECORD_BODIES = false;
     private static final int MAX_RECORD_BYTES = 512;
     private static final int MAX_FRAME_BYTES = 20;
     private static final long OP_TIMEOUT_MS = 7000L;
@@ -279,7 +282,7 @@ final class SonyUapiReader {
         if (command == 0x41 || command == 0x42 || command == 0x4e) return payload.length == 0;
         if (command == 0x01) return payload.length == 2 && payload[0] == 0x20 && payload[1] == 0x09;
         if (command == 0x4c) {
-            if (payload.length != 2) return false;
+            if (!READ_RECORD_BODIES || payload.length != 2) return false;
             int id = u16le(payload, 0);
             return id >= 0x0502 && id <= 0x05fe && recordIds.contains(id);
         }
@@ -414,11 +417,21 @@ final class SonyUapiReader {
                     MAX_RECORDS + ". Записи не читаю, сессию закрываю.");
                 return;
             }
+            StringBuilder ids = new StringBuilder();
+            for (int id : recordIds) {
+                if (ids.length() > 0) ids.append(", ");
+                ids.append(String.format(Locale.US, "%04X", id));
+            }
             log("Записей в разрешённом диапазоне 0502–05FE: " + recordIds.size() +
-                ". Читаю только ID из ответа пульта; максимум " + MAX_RECORDS + ".");
-            recordIndex = 0;
+                " · IDs: [" + ids + "]");
             recordsRead = 0;
-            readNextRecord();
+            if (!READ_RECORD_BODIES) {
+                log("Защитный первый этап: тела записей 0x4C пока НЕ читаю. Закрываю сессию после списка.");
+                sendRequest(0x42, new byte[0], "закрытие сессии после безопасной проверки");
+            } else {
+                recordIndex = 0;
+                readNextRecord();
+            }
             return;
         }
 
