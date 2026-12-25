@@ -82,6 +82,7 @@ final class SonyUapiReader {
     }
 
     boolean start(BluetoothGatt connectedGatt, BluetoothGattService service) {
+        active = true;
         if (connectedGatt == null || service == null || !SERVICE_UUID.equals(service.getUuid())) {
             finish(false, "UAPI остановлен: служба Sony UUG не найдена.");
             return false;
@@ -110,7 +111,6 @@ final class SonyUapiReader {
             return false;
         }
 
-        active = true;
         log("UAPI: найдена служба " + SERVICE_UUID);
         log("UAPI RX: " + NOTIFY_UUID + " (NOTIFY), TX: " + WRITE_UUID + " (WRITE_NO_RESPONSE)");
         log("UAPI allowlist включён; произвольные команды и payload недоступны.");
@@ -194,18 +194,33 @@ final class SonyUapiReader {
                 int result = gatt.writeDescriptor(cccd, value);
                 if (result != BluetoothStatusCodes.SUCCESS) {
                     cancelTimeout();
-                    fail("Не удалось поставить CCCD write в очередь: status=" + result);
+                    if ("disable".equals(currentOperation)) {
+                        log("Не удалось поставить CCCD disable в очередь: status=" + result);
+                        finishResult();
+                    } else {
+                        fail("Не удалось поставить CCCD write в очередь: status=" + result);
+                    }
                 }
             } else {
                 cccd.setValue(value);
                 if (!gatt.writeDescriptor(cccd)) {
                     cancelTimeout();
-                    fail("Не удалось поставить CCCD write в очередь.");
+                    if ("disable".equals(currentOperation)) {
+                        log("Не удалось поставить CCCD disable в очередь.");
+                        finishResult();
+                    } else {
+                        fail("Не удалось поставить CCCD write в очередь.");
+                    }
                 }
             }
         } catch (SecurityException e) {
             cancelTimeout();
-            fail("Нет доступа для CCCD write: " + e.getMessage());
+            if ("disable".equals(currentOperation)) {
+                log("Нет доступа для CCCD disable: " + e.getMessage());
+                finishResult();
+            } else {
+                fail("Нет доступа для CCCD write: " + e.getMessage());
+            }
         }
     }
 
