@@ -264,6 +264,10 @@ public class MainActivity extends Activity {
                 readQueue.clear();
                 for (BluetoothGattService service : source.getServices()) {
                     log("SERVICE " + service.getUuid() + " type=" + service.getType());
+                    if (service.getUuid().equals(UUID.fromString(
+                            "00001812-0000-1000-8000-00805f9b34fb"))) {
+                        log("  HID READs исключены: Android требует BLUETOOTH_PRIVILEGED.");
+                    }
                     for (BluetoothGattCharacteristic c : service.getCharacteristics()) {
                         int p = c.getProperties();
                         log("  CHAR " + c.getUuid() + " properties=" + properties(p));
