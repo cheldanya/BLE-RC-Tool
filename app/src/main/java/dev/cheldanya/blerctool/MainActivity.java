@@ -462,27 +462,33 @@ public class MainActivity extends Activity {
 
         @Override public void onDescriptorWrite(BluetoothGatt source,
                 BluetoothGattDescriptor descriptor, int status) {
-            if (uapiMode && uapiReader != null) uapiReader.onDescriptorWrite(descriptor, status);
+            runOnUiThread(() -> {
+                if (uapiMode && uapiReader != null) uapiReader.onDescriptorWrite(descriptor, status);
+            });
         }
 
         @Override public void onCharacteristicWrite(BluetoothGatt source,
                 BluetoothGattCharacteristic characteristic, int status) {
-            if (uapiMode && uapiReader != null) uapiReader.onCharacteristicWrite(characteristic, status);
+            runOnUiThread(() -> {
+                if (uapiMode && uapiReader != null) uapiReader.onCharacteristicWrite(characteristic, status);
+            });
         }
 
         @Override public void onCharacteristicChanged(BluetoothGatt source,
                 BluetoothGattCharacteristic characteristic) {
-            if (uapiMode && uapiReader != null) {
-                byte[] value = characteristic.getValue();
-                uapiReader.onCharacteristicChanged(characteristic, value == null ? null : value.clone());
-            }
+            byte[] value = characteristic.getValue();
+            byte[] copy = value == null ? null : value.clone();
+            runOnUiThread(() -> {
+                if (uapiMode && uapiReader != null) uapiReader.onCharacteristicChanged(characteristic, copy);
+            });
         }
 
         @Override public void onCharacteristicChanged(BluetoothGatt source,
                 BluetoothGattCharacteristic characteristic, byte[] value) {
-            if (uapiMode && uapiReader != null) {
-                uapiReader.onCharacteristicChanged(characteristic, value == null ? null : value.clone());
-            }
+            byte[] copy = value == null ? null : value.clone();
+            runOnUiThread(() -> {
+                if (uapiMode && uapiReader != null) uapiReader.onCharacteristicChanged(characteristic, copy);
+            });
         }
 
         @Override public void onCharacteristicRead(BluetoothGatt source,
