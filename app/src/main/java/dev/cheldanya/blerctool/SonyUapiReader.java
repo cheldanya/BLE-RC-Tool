@@ -156,6 +156,9 @@ final class SonyUapiReader {
 
     void onCharacteristicWrite(BluetoothGattCharacteristic characteristic, int status) {
         if (!active || characteristic != writeCharacteristic || pending == null) return;
+        log("UAPI GATT write callback: status=" + status + " command=0x" +
+            String.format(Locale.US, "%02X", pending.command) +
+            " seq=" + pending.sequence);
         if (status != BluetoothGatt.GATT_SUCCESS) {
             cancelTimeout();
             pending = null;
@@ -168,6 +171,7 @@ final class SonyUapiReader {
 
     void onCharacteristicChanged(BluetoothGattCharacteristic characteristic, byte[] value) {
         if (!active || characteristic != notifyCharacteristic || value == null) return;
+        log("UAPI NOTIFY raw (" + value.length + " B): " + hex(value));
         parseNotification(value);
     }
 
@@ -545,7 +549,9 @@ final class SonyUapiReader {
             if (!active) return;
             boolean writeStillPending = pending != null && !pending.writeDone;
             int timedOutCommand = pending == null ? -1 : pending.command;
-            log("Тайм-аут: " + operation + ".");
+            log("Тайм-аут: " + operation + ". writeCallback=" +
+                (pending != null && pending.writeDone) + ", response=" +
+                (pending != null && pending.responseDone) + ".");
             pending = null;
             if ("disable".equals(currentOperation)) {
                 forceDisconnect = true;
