@@ -301,20 +301,27 @@ public class MainActivity extends Activity {
 
     private void readNext() {
         if (!reading || gatt == null) return;
-        BluetoothGattCharacteristic c = readQueue.poll();
-        if (c == null) {
-            reading = false;
-            log("Чтение завершено. Никаких записей не выполнялось.");
-            return;
-        }
-        try {
-            if (!gatt.readCharacteristic(c)) {
-                log("Не удалось начать READ " + c.getUuid() + "; пропускаю.");
-                runOnUiThread(this::readNext);
+
+        // Skip characteristics that Android refuses to read, but keep the queue alive.
+        // A loop avoids recursive calls when several characteristics are inaccessible.
+        while (reading && gatt != null) {
+            BluetoothGattCharacteristic c = readQueue.poll();
+            if (c == null) {
+                reading = false;
+                log("Чтение завершено. Недоступные характеристики пропущены; записей не выполнялось.");
+                return;
             }
-        } catch (SecurityException e) {
-            log("READ permission error: " + e);
-            reading = false;
+
+            try {
+                if (gatt.readCharacteristic(c)) {
+                    // The next characteristic is read from the GATT callback.
+                    return;
+                }
+                log("Не удалось начать READ " + c.getUuid() + "; пропускаю.");
+            } catch (SecurityException e) {
+                log("READ permission error для " + c.getUuid() + "; пропускаю характеристику: " +
+                    e.getMessage());
+            }
         }
     }
 
