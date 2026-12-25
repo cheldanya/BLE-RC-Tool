@@ -55,6 +55,7 @@ final class SonyUapiReader {
     private BluetoothGattCharacteristic writeCharacteristic;
     private BluetoothGattDescriptor pendingCccd;
     private final List<BluetoothGattCharacteristic> notifyTargets = new ArrayList<>();
+    private final List<BluetoothGattCharacteristic> localNotifyTargets = new ArrayList<>();
     private final List<BluetoothGattCharacteristic> enabledNotifyTargets = new ArrayList<>();
     private final List<BluetoothGattDescriptor> disableDescriptors = new ArrayList<>();
     private int notifyEnableIndex;
@@ -117,10 +118,13 @@ final class SonyUapiReader {
         }
 
         notifyTargets.clear();
+        localNotifyTargets.clear();
         enabledNotifyTargets.clear();
         disableDescriptors.clear();
         addNotifyTarget(notifyCharacteristic, true);
+        if (!active) return false;
         addNotifyTarget(secondaryNotifyCharacteristic, false);
+        if (!active) return false;
         if (notifyTargets.isEmpty()) {
             finish(false, "UAPI остановлен: не найдено ни одной доступной NOTIFY-характеристики.");
             return false;
@@ -163,10 +167,7 @@ final class SonyUapiReader {
                 fail("Не удалось включить обязательный UAPI NOTIFY e101, GATT status=" + status);
                 return;
             }
-            if (target != null) {
-                try { gatt.setCharacteristicNotification(target, false); }
-                catch (SecurityException ignored) {}
-            }
+            if (target != null) disableLocalNotification(target);
             notifyEnableIndex++;
             enableNextNotification();
             return;
@@ -219,9 +220,12 @@ final class SonyUapiReader {
         cancelTimeout();
         active = false;
         pending = null;
-        if (gatt != null && notifyCharacteristic != null) {
-            try { gatt.setCharacteristicNotification(notifyCharacteristic, false); }
-            catch (SecurityException ignored) {}
+        if (gatt != null) {
+            for (BluetoothGattCharacteristic characteristic : new ArrayList<>(localNotifyTargets)) {
+                try { gatt.setCharacteristicNotification(characteristic, false); }
+                catch (SecurityException ignored) {}
+            }
+            localNotifyTargets.clear();
         }
     }
 
@@ -278,6 +282,7 @@ final class SonyUapiReader {
                 enableNextNotification();
                 return;
             }
+            if (!localNotifyTargets.contains(target)) localNotifyTargets.add(target);
             pendingCccd = target.getDescriptor(CCCD_UUID);
             writeCccd(pendingCccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE,
                 "включение NOTIFY " + target.getUuid());
@@ -312,8 +317,7 @@ final class SonyUapiReader {
                             fail("Не удалось поставить обязательный CCCD e101 в очередь: status=" + result);
                         } else {
                             log("Не удалось поставить дополнительный CCCD e103 в очередь: status=" + result);
-                            try { gatt.setCharacteristicNotification(target, false); }
-                            catch (SecurityException ignored) {}
+                            disableLocalNotification(target);
                             notifyEnableIndex++;
                             enableNextNotification();
                         }
@@ -334,8 +338,7 @@ final class SonyUapiReader {
                             fail("Не удалось поставить обязательный CCCD e101 в очередь.");
                         } else {
                             log("Не удалось поставить дополнительный CCCD e103 в очередь.");
-                            try { gatt.setCharacteristicNotification(target, false); }
-                            catch (SecurityException ignored) {}
+                            disableLocalNotification(target);
                             notifyEnableIndex++;
                             enableNextNotification();
                         }
@@ -355,13 +358,19 @@ final class SonyUapiReader {
                     fail("Нет доступа для обязательного CCCD e101: " + e.getMessage());
                 } else {
                     log("Нет доступа для дополнительного CCCD e103: " + e.getMessage());
-                    try { gatt.setCharacteristicNotification(target, false); }
-                    catch (SecurityException ignored) {}
+                    disableLocalNotification(target);
                     notifyEnableIndex++;
                     enableNextNotification();
                 }
             }
         }
+    }
+
+    private void disableLocalNotification(BluetoothGattCharacteristic characteristic) {
+        try {
+            if (gatt != null) gatt.setCharacteristicNotification(characteristic, false);
+        } catch (SecurityException ignored) {}
+        localNotifyTargets.remove(characteristic);
     }
 
     private void disableNextNotification() {
@@ -654,12 +663,13 @@ final class SonyUapiReader {
         notifyDisableIndex = 0;
         try {
             if (gatt != null) {
-                for (BluetoothGattCharacteristic characteristic : enabledNotifyTargets) {
+                for (BluetoothGattCharacteristic characteristic : localNotifyTargets) {
                     gatt.setCharacteristicNotification(characteristic, false);
                     BluetoothGattDescriptor descriptor = characteristic.getDescriptor(CCCD_UUID);
                     if (descriptor != null) disableDescriptors.add(descriptor);
                 }
             }
+            localNotifyTargets.clear();
             notificationsEnabled = false;
             if (gatt != null && !disableDescriptors.isEmpty()) {
                 disableNextNotification();
