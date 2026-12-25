@@ -55,6 +55,12 @@ final class SonyUapiReader {
     private boolean sessionOpen;
     private boolean closingAfterError;
     private boolean notificationsEnabled;
+    private boolean openAttempted;
+    private boolean closeAttempted;
+    private boolean sessionCloseConfirmed;
+    private boolean forceDisconnect;
+    private boolean finishSuccess;
+    private String finishMessage = "UAPI завершён.";
     private int sequence;
 
     private Pending pending;
@@ -223,7 +229,9 @@ final class SonyUapiReader {
         packet[4] = (byte) command;
         System.arraycopy(payload, 0, packet, 5, payload.length);
 
-        Pending next = new Pending(command, seq, description);
+        if (command == 0x41) openAttempted = true;
+        if (command == 0x42) closeAttempted = true;
+        Pending next = new Pending(command, seq, description, payload);
         pending = next;
         log("UAPI TX [" + description + "] " + hex(packet));
         scheduleTimeout(description);
@@ -303,8 +311,9 @@ final class SonyUapiReader {
             }
             if (kind == 0x10) {
                 byte[] body = fragmentBuffer.toByteArray();
+                int remainingAfterFinal = fragmentRemaining;
                 resetFragments();
-                if (fragmentRemaining != -1 || body.length < 1) {
+                if (remainingAfterFinal != -1 || body.length < 1) {
                     log("UAPI RX: некорректное завершение фрагментов.");
                     return;
                 }
@@ -415,9 +424,13 @@ final class SonyUapiReader {
 
         if (request.command == 0x42) {
             boolean ok = response == 0x3f && payload.length == 1 && payload[0] == 0;
-            sessionOpen = false;
+            sessionOpen = !ok;
+            sessionCloseConfirmed = ok;
             if (ok) log("UAPI-сессия закрыта командой 0x42.");
-            else log("ВНИМАНИЕ: ответ закрытия сессии неожиданный; отключение BLE завершит соединение.");
+            else {
+                log("ВНИМАНИЕ: ответ закрытия сессии неожиданный; отключение BLE завершит соединение.");
+                forceDisconnect = true;
+            }
             disableNotifications(ok, ok ? "UAPI READ завершён · прочитано записей: " + recordsRead
                 : "Чтение завершено, но подтверждение закрытия сессии не получено.");
             return;
@@ -442,11 +455,12 @@ final class SonyUapiReader {
         log("ОШИБКА UAPI: " + message);
         cancelTimeout();
         pending = null;
-        if (sessionOpen) {
+        if (sessionOpen && !closeAttempted) {
             closingAfterError = true;
             log("Пробую закрыть уже открытую UAPI-сессию; новые чтения остановлены.");
             sendRequest(0x42, new byte[0], "аварийное закрытие сессии");
         } else {
+            if (openAttempted && !sessionCloseConfirmed) forceDisconnect = true;
             disableNotifications(false, message);
         }
     }
@@ -455,6 +469,8 @@ final class SonyUapiReader {
         if (!active) return;
         cancelTimeout();
         pending = null;
+        finishSuccess = success;
+        finishMessage = message;
         currentOperation = "disable";
         try {
             if (notificationsEnabled && gatt != null) {
@@ -472,10 +488,12 @@ final class SonyUapiReader {
     }
 
     private void finishResult() {
-        String message = sessionOpen ? "UAPI завершён с незакрытой сессией." :
-            "UAPI READ завершён · записей прочитано: " + recordsRead;
-        boolean success = !closingAfterError && !sessionOpen;
-        finish(success, message);
+        boolean success = finishSuccess && !closingAfterError && !sessionOpen;
+        if (forceDisconnect || (openAttempted && !sessionCloseConfirmed)) {
+            forceDisconnect = true;
+            finishSuccess = false;
+        }
+        finish(finishSuccess && success, finishMessage);
     }
 
     private void finish(boolean success, String message) {
@@ -483,6 +501,9 @@ final class SonyUapiReader {
         cancelTimeout();
         active = false;
         pending = null;
+        if (forceDisconnect && gatt != null) {
+            try { gatt.disconnect(); } catch (SecurityException ignored) {}
+        }
         listener.onComplete(success, message);
     }
 
@@ -492,13 +513,17 @@ final class SonyUapiReader {
             timeoutRunnable = null;
             if (!active) return;
             boolean writeStillPending = pending != null && !pending.writeDone;
+            int timedOutCommand = pending == null ? -1 : pending.command;
             log("Тайм-аут: " + operation + ".");
             pending = null;
-            if (sessionOpen && !writeStillPending) {
+            if ("disable".equals(currentOperation)) {
+                finishResult();
+            } else if (sessionOpen && !writeStillPending && timedOutCommand != 0x42 && !closeAttempted) {
                 closingAfterError = true;
                 log("Пробую закрыть UAPI-сессию после тайм-аута.");
                 sendRequest(0x42, new byte[0], "закрытие после тайм-аута");
             } else {
+                if (openAttempted && !sessionCloseConfirmed) forceDisconnect = true;
                 disableNotifications(false, "Тайм-аут UAPI; безопасное продолжение остановлено.");
             }
         };
@@ -556,21 +581,11 @@ final class SonyUapiReader {
         int responseCommand;
         byte[] responsePayload;
 
-        Pending(int command, int sequence, String description) {
+        Pending(int command, int sequence, String description, byte[] payload) {
             this.command = command;
             this.sequence = sequence;
             this.description = description;
-            this.payload = command == 0x4c
-                ? new byte[]{(byte) recordIdFromDescription(description), (byte) (recordIdFromDescription(description) >>> 8)}
-                : new byte[0];
+            this.payload = payload.clone();
         }
-    }
-
-    private int recordIdFromDescription(String description) {
-        try {
-            int marker = description.lastIndexOf("0x");
-            if (marker >= 0) return Integer.parseInt(description.substring(marker + 2), 16);
-        } catch (Exception ignored) {}
-        return 0;
     }
 }
