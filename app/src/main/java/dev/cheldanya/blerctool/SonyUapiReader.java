@@ -139,6 +139,7 @@ final class SonyUapiReader {
                 finishResult();
             } else {
                 log("Предупреждение: CCCD disable завершился с GATT status=" + status);
+                forceDisconnect = true;
                 finishResult();
             }
             return;
@@ -199,6 +200,7 @@ final class SonyUapiReader {
                     cancelTimeout();
                     if ("disable".equals(currentOperation)) {
                         log("Не удалось поставить CCCD disable в очередь: status=" + result);
+                        forceDisconnect = true;
                         finishResult();
                     } else {
                         fail("Не удалось поставить CCCD write в очередь: status=" + result);
@@ -210,6 +212,7 @@ final class SonyUapiReader {
                     cancelTimeout();
                     if ("disable".equals(currentOperation)) {
                         log("Не удалось поставить CCCD disable в очередь.");
+                        forceDisconnect = true;
                         finishResult();
                     } else {
                         fail("Не удалось поставить CCCD write в очередь.");
@@ -220,6 +223,7 @@ final class SonyUapiReader {
             cancelTimeout();
             if ("disable".equals(currentOperation)) {
                 log("Нет доступа для CCCD disable: " + e.getMessage());
+                forceDisconnect = true;
                 finishResult();
             } else {
                 fail("Нет доступа для CCCD write: " + e.getMessage());
@@ -545,6 +549,7 @@ final class SonyUapiReader {
             log("Тайм-аут: " + operation + ".");
             pending = null;
             if ("disable".equals(currentOperation)) {
+                forceDisconnect = true;
                 finishResult();
             } else if (sessionOpen && !writeStillPending && timedOutCommand != 0x42 && !closeAttempted) {
                 closingAfterError = true;
