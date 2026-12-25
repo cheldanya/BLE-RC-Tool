@@ -3,6 +3,7 @@ plugins { id 'com.android.application' }
 android {
     namespace 'dev.cheldanya.blerctool'
     compileSdk 35
+    buildFeatures { buildConfig true }
     defaultConfig {
         applicationId 'dev.cheldanya.blerctool'
         minSdk 26
