@@ -138,7 +138,7 @@ public class MainActivity extends Activity {
         root.addView(connectButton, withBottomMargin(connectButton, 8));
         connectButton.setOnClickListener(v -> connectSelected());
 
-        uapiButton = button("Прочитать конфигурацию UAPI", false);
+        uapiButton = button("Безопасная проверка UAPI", false);
         root.addView(uapiButton, withBottomMargin(uapiButton, 8));
         uapiButton.setOnClickListener(v -> startUapiRead());
 
@@ -581,7 +581,7 @@ public class MainActivity extends Activity {
             }
             if (uapiButton != null) {
                 uapiButton.setEnabled(!busy);
-                uapiButton.setText(busy ? "UAPI выполняется…" : "Прочитать конфигурацию UAPI");
+                uapiButton.setText(busy ? "UAPI выполняется…" : "Безопасная проверка UAPI");
             }
             if (refreshButton != null) refreshButton.setEnabled(!busy);
             if (saveButton != null) saveButton.setEnabled(!busy && report.length() > 0);
