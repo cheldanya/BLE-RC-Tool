@@ -11,6 +11,8 @@ import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.pm.PackageManager;
@@ -53,6 +55,7 @@ public class MainActivity extends Activity {
     private MaterialButton connectButton;
     private MaterialButton uapiButton;
     private MaterialButton saveButton;
+    private MaterialButton copyButton;
     private final List<BluetoothDevice> bonded = new ArrayList<>();
     private final ArrayDeque<BluetoothGattCharacteristic> readQueue = new ArrayDeque<>();
     private BluetoothGatt gatt;
@@ -142,9 +145,22 @@ public class MainActivity extends Activity {
         root.addView(uapiButton, withBottomMargin(uapiButton, 8));
         uapiButton.setOnClickListener(v -> startUapiRead());
 
-        saveButton = button("Сохранить отчёт в файл", false);
-        root.addView(saveButton, withBottomMargin(saveButton, 14));
+        LinearLayout reportActions = new LinearLayout(this);
+        reportActions.setOrientation(LinearLayout.HORIZONTAL);
+
+        saveButton = button("Сохранить отчёт", false);
+        copyButton = button("Копировать отчёт", false);
+        copyButton.setEnabled(false);
+
+        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, -2, 1);
+        LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(0, -2, 1);
+        copyLp.leftMargin = dp(8);
+        reportActions.addView(saveButton, saveLp);
+        reportActions.addView(copyButton, copyLp);
+        root.addView(reportActions, withBottomMargin(reportActions, 14));
+
         saveButton.setOnClickListener(v -> saveReport());
+        copyButton.setOnClickListener(v -> copyReport());
 
         MaterialCardView logCard = card();
         LinearLayout logContent = column();
@@ -178,6 +194,8 @@ public class MainActivity extends Activity {
         root.addView(logCard, new LinearLayout.LayoutParams(-1, 0, 1));
 
         setContentView(root);
+        log("BLE RC Tool " + BuildConfig.VERSION_NAME + " (code " + BuildConfig.VERSION_CODE +
+            ") · Android " + Build.VERSION.RELEASE + " / API " + Build.VERSION.SDK_INT);
 
         if (Build.VERSION.SDK_INT >= 31 &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
@@ -597,7 +615,23 @@ public class MainActivity extends Activity {
             }
             if (refreshButton != null) refreshButton.setEnabled(!busy);
             if (saveButton != null) saveButton.setEnabled(!busy && report.length() > 0);
+            if (copyButton != null) copyButton.setEnabled(report.length() > 0);
         });
+    }
+
+    private void copyReport() {
+        if (report.length() == 0) {
+            Toast.makeText(this, "Пока нечего копировать", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (clipboard == null) throw new IllegalStateException("Буфер обмена недоступен");
+            clipboard.setPrimaryClip(ClipData.newPlainText("BLE RC Tool report", report.toString()));
+            Toast.makeText(this, "Полный отчёт скопирован", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Ошибка копирования: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void saveReport() {
@@ -683,6 +717,7 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (output != null) {
                 output.append(entry + "\n");
+                if (copyButton != null) copyButton.setEnabled(report.length() > 0);
                 if (logScroll != null) {
                     logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
                 }
