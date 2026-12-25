@@ -323,23 +323,36 @@ public class MainActivity extends Activity {
                 log("\n=== GATT SERVICES ===");
                 readQueue.clear();
                 for (BluetoothGattService service : source.getServices()) {
-                    log("SERVICE " + service.getUuid() + " type=" + service.getType());
+                    log("SERVICE " + service.getUuid() + " instance=0x" + String.format(Locale.US, "%04X", service.getInstanceId()) + " type=" + service.getType());
                     if (service.getUuid().equals(UUID.fromString(
                             "00001812-0000-1000-8000-00805f9b34fb"))) {
                         log("  HID READs исключены: Android требует BLUETOOTH_PRIVILEGED.");
                     }
                     for (BluetoothGattCharacteristic c : service.getCharacteristics()) {
                         int p = c.getProperties();
-                        log("  CHAR " + c.getUuid() + " properties=" + properties(p));
+                        log("  CHAR " + c.getUuid() + " instance=0x" + String.format(Locale.US, "%04X", c.getInstanceId()) + " properties=" + properties(p));
 
                         // Android protects parts of the HID service (0x1812) with
                         // BLUETOOTH_PRIVILEGED. Attempting these reads can leave the
                         // GATT client unable to start subsequent reads on some stacks.
-                        if (service.getUuid().equals(UUID.fromString(
+                        UUID serviceUuid = service.getUuid();
+                        if (serviceUuid.equals(UUID.fromString(
                                 "00001812-0000-1000-8000-00805f9b34fb"))) {
                             if ((p & BluetoothGattCharacteristic.PROPERTY_READ) != 0) {
                                 log("  SKIP READ " + c.getUuid() +
                                     " — HID service is Android-privileged.");
+                            }
+                            continue;
+                        }
+
+                        // ATVV is a voice-control transport, not a static configuration store.
+                        // Reading its vendor characteristics triggered BLUETOOTH_PRIVILEGED
+                        // on this Android build and prevented later generic READ requests.
+                        if (serviceUuid.equals(UUID.fromString(
+                                "ab5e0001-5a21-4f05-bc7d-af01f617b664"))) {
+                            if ((p & BluetoothGattCharacteristic.PROPERTY_READ) != 0) {
+                                log("  SKIP READ " + c.getUuid() +
+                                    " — ATVV voice transport is excluded from generic reads.");
                             }
                             continue;
                         }
