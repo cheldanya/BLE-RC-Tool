@@ -355,7 +355,11 @@ public class MainActivity extends Activity {
                     log("Подключено. Запрашиваю обнаружение служб...");
                     if (!source.discoverServices()) {
                         if (uapiMode && uapiReader != null) uapiReader.onDisconnected();
-                        else setOperationState("Не удалось запустить обнаружение GATT-служб", 0, false);
+                        else {
+                            reading = false;
+                            uapiMode = false;
+                            setOperationState("Не удалось запустить обнаружение GATT-служб", 0, false);
+                        }
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     readQueue.clear();
@@ -375,7 +379,11 @@ public class MainActivity extends Activity {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     log("Service discovery error: " + status);
                     if (uapiMode && uapiReader != null) uapiReader.onDisconnected();
-                    else setOperationState("Ошибка обнаружения служб · " + status, 0, false);
+                    else {
+                        reading = false;
+                        uapiMode = false;
+                        setOperationState("Ошибка обнаружения служб · " + status, 0, false);
+                    }
                     return;
                 }
                 if (uapiMode) {
@@ -395,10 +403,8 @@ public class MainActivity extends Activity {
                     });
                     if (uug == null) {
                         log("UAPI остановлен: служба Sony UUG 2141e100 не обнаружена.");
-                        uapiReader.onDisconnected();
-                    } else {
-                        uapiReader.start(source, uug);
                     }
+                    uapiReader.start(source, uug);
                     return;
                 }
                 log("\n=== GATT SERVICES ===");
