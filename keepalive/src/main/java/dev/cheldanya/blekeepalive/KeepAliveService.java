@@ -237,6 +237,9 @@ public final class KeepAliveService extends Service {
                     timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
                     closeGattClientOnly();
                     log("Bluetooth выключается/выключен; GATT-клиент закрыт. 30-минутный срок не сбрасываю.");
+                    if (intervalCycleActive) {
+                        handleGattAttemptFailure(lastGattErrorReason, -1);
+                    }
                     scheduleHidStateCheck("Bluetooth STATE_OFF", 500L);
                 }
                 return;
@@ -362,7 +365,12 @@ public final class KeepAliveService extends Service {
             BluetoothManager manager = getSystemService(BluetoothManager.class);
             BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
             if (adapter == null || !adapter.isEnabled()) {
-                log("Bluetooth пока недоступен/выключен; ожидаю системное событие STATE_ON.");
+                if (intervalRecovery) {
+                    intervalConnectPendingRead = false;
+                    handleGattAttemptFailure("Bluetooth выключен или адаптер недоступен во время контрольной попытки", -1);
+                } else {
+                    log("Bluetooth пока недоступен/выключен; ожидаю системное событие STATE_ON.");
+                }
                 return;
             }
 
