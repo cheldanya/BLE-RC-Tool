@@ -32,6 +32,15 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      # Keep the debug signing identity stable across ephemeral GitHub runners.
+      # Without this cache, each APK build gets a different debug certificate and
+      # cannot update the already-installed system app.
+      - name: Restore debug signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: sony-ble-keepalive-debug-signing-v1
+
       - name: Build helper APK
         run: gradle :keepalive:assembleDebug --no-daemon
 
