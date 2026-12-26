@@ -1,0 +1,60 @@
+name: Sony BLE KeepAlive
+on:
+  push:
+    branches:
+      - remote-keepalive-prototype
+    paths:
+      - "keepalive/**"
+      - "magisk-module/**"
+      - ".github/workflows/remote-keepalive.yml"
+      - "settings.gradle"
+      - "build.gradle"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build helper APK
+        run: gradle :keepalive:assembleDebug --no-daemon
+
+      - name: Package Magisk module
+        run: |
+          set -eux
+          OUT="$GITHUB_WORKSPACE/out"
+          mkdir -p "$OUT/module/system/app/SonyBleKeepAlive"
+          cp keepalive/build/outputs/apk/debug/keepalive-debug.apk \
+            "$OUT/module/system/app/SonyBleKeepAlive/SonyBleKeepAlive.apk"
+          cp magisk-module/module.prop "$OUT/module/module.prop"
+          cp magisk-module/service.sh "$OUT/module/service.sh"
+          cp magisk-module/action.sh "$OUT/module/action.sh"
+          chmod 0755 "$OUT/module/service.sh" "$OUT/module/action.sh"
+          (cd "$OUT/module" && zip -qr "$OUT/Sony-BLE-KeepAlive-Magisk.zip" .)
+          cp keepalive/build/outputs/apk/debug/keepalive-debug.apk "$OUT/Sony-BLE-KeepAlive.apk"
+          sha256sum "$OUT/Sony-BLE-KeepAlive.apk" "$OUT/Sony-BLE-KeepAlive-Magisk.zip"
+
+      - name: Upload APK and Magisk module
+        uses: actions/upload-artifact@v4
+        with:
+          name: sony-ble-keepalive
+          path: |
+            out/Sony-BLE-KeepAlive.apk
+            out/Sony-BLE-KeepAlive-Magisk.zip
+          if-no-files-found: error
