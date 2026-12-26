@@ -1,7 +1,7 @@
 id=sony_ble_keepalive
 name=Sony BLE KeepAlive
-version=0.3.4
-versionCode=7
+version=0.3.5
+versionCode=8
 author=cheldanya
 description=Sony BLE monitor with HID-based full-screen pairing guidance with full RMF-TX800P vector remote and read-only battery polling every 30 minutes.
 minMagisk=26000
