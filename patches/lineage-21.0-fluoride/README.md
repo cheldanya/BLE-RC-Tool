@@ -4,6 +4,15 @@ This is a source patch for **LineageOS 21 / Android 14**, targeting the
 `lineage-21.0` branch of
 `LineageOS/android_packages_modules_Bluetooth`.
 
+It was generated against these exact upstream file blobs:
+- `gatt_cl.cc`: `f273f626549b487aac649497db6dca06a1501f19`
+- `database_builder.cc`: `34e63056179f653b5484eae21c7b988ddf33dfc6`
+- `database_builder_test.cc`: `05ec747af4fdb5aa384679961d71dcd48b2e91c0`
+
+**Validation status:** the patch edits were generated from the exact source
+contents above and all replacement anchors matched once. It has not yet been
+compiled in a complete LineageOS build tree.
+
 It adapts the conservative parts of the Sony VRC 001 BlueZ interoperability
 workaround to Android Fluoride. It is not a BlueZ binary/cache replacement and
 does not modify pairing keys, bonds, the Bluetooth controller, HID reports, or
