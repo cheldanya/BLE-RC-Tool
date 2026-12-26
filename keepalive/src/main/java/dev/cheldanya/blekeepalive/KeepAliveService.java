@@ -112,6 +112,28 @@ public final class KeepAliveService extends Service {
     private boolean recoveryVisible = false;
     private String pendingHidCheckReason = "startup";
 
+    private final Runnable hidConnectedStableTask = () -> {
+        hidStableCheckPending = false;
+        if (!isRemoteInputConnected()) {
+            log("HID не продержался весь интервал подтверждения; экран сопряжения оставляю открытым.");
+            return;
+        }
+        if (recoveryVisible) {
+            log("HID стабилен; закрываю экран восстановления.");
+            recoveryRequired = false;
+            hideRecoveryOverlay();
+            updateNotification(false);
+        }
+        if (timerPrefs != null &&
+                timerPrefs.getBoolean(PREF_FAILURE_PENDING, false) &&
+                timerPrefs.getBoolean(PREF_FAILURE_ELIGIBLE, false) &&
+                !timerPrefs.getBoolean(PREF_FAILURE_DISMISSED, false) &&
+                !intervalCycleActive) {
+            showGattFailureOverlay();
+        }
+    };
+
+
     private final Runnable hidStateCheckTask = () -> {
         boolean connected = isRemoteInputConnected();
         if (connected) {
@@ -138,27 +160,6 @@ public final class KeepAliveService extends Service {
             } else {
                 log("HID всё ещё отсутствует; экран сопряжения уже открыт.");
             }
-        }
-    };
-
-    private final Runnable hidConnectedStableTask = () -> {
-        hidStableCheckPending = false;
-        if (!isRemoteInputConnected()) {
-            log("HID не продержался весь интервал подтверждения; экран сопряжения оставляю открытым.");
-            return;
-        }
-        if (recoveryVisible) {
-            log("HID стабилен; закрываю экран восстановления.");
-            recoveryRequired = false;
-            hideRecoveryOverlay();
-            updateNotification(false);
-        }
-        if (timerPrefs != null &&
-                timerPrefs.getBoolean(PREF_FAILURE_PENDING, false) &&
-                timerPrefs.getBoolean(PREF_FAILURE_ELIGIBLE, false) &&
-                !timerPrefs.getBoolean(PREF_FAILURE_DISMISSED, false) &&
-                !intervalCycleActive) {
-            showGattFailureOverlay();
         }
     };
 
