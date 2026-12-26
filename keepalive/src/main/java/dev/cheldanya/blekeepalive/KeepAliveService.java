@@ -43,7 +43,7 @@ public final class KeepAliveService extends Service {
     private static final UUID BATTERY_LEVEL =
             UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb");
 
-    private static final long POLL_INTERVAL_MS = 5L * 60L * 1000L;
+    private static final long POLL_INTERVAL_MS = 30L * 60L * 1000L;
     private static final long RETRY_DELAY_MS = 2L * 60L * 1000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -96,7 +96,7 @@ public final class KeepAliveService extends Service {
             registerReceiver(adapterStateReceiver, filter);
         }
         receiverRegistered = true;
-        log("Сервис запущен. Режим: без сканирования, только GATT READ 0x2A19 каждые 5 минут.");
+        log("Сервис запущен. Режим: без сканирования, только GATT READ 0x2A19 каждые 30 минут.");
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -321,7 +321,7 @@ public final class KeepAliveService extends Service {
             return new Notification.Builder(this, CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                     .setContentTitle("Bluetooth remote monitor")
-                    .setContentText("GATT READ 0x2A19 · интервал 5 минут")
+                    .setContentText("GATT READ 0x2A19 · интервал 30 минут")
                     .setCategory(Notification.CATEGORY_SERVICE)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
