@@ -45,7 +45,23 @@ jobs:
           cp magisk-module/module.prop "$OUT/module/module.prop"
           cp magisk-module/service.sh "$OUT/module/service.sh"
           cp magisk-module/action.sh "$OUT/module/action.sh"
-          chmod 0755 "$OUT/module/service.sh" "$OUT/module/action.sh"
+          mkdir -p "$OUT/module/META-INF/com/google/android"
+          cat > "$OUT/module/META-INF/com/google/android/update-binary" <<'INSTALLER'
+#!/sbin/sh
+umask 022
+OUTFD="$2"
+ZIPFILE="$3"
+mount /data 2>/dev/null
+if [ ! -f /data/adb/magisk/util_functions.sh ]; then
+  echo "! Magisk util_functions.sh not found; install this ZIP from the Magisk app."
+  exit 1
+fi
+. /data/adb/magisk/util_functions.sh
+install_module
+exit 0
+INSTALLER
+          printf '#MAGISK\n' > "$OUT/module/META-INF/com/google/android/updater-script"
+          chmod 0755 "$OUT/module/service.sh" "$OUT/module/action.sh" "$OUT/module/META-INF/com/google/android/update-binary"
           (cd "$OUT/module" && zip -qr "$OUT/Sony-BLE-KeepAlive-Magisk.zip" .)
           cp keepalive/build/outputs/apk/debug/keepalive-debug.apk "$OUT/Sony-BLE-KeepAlive.apk"
           sha256sum "$OUT/Sony-BLE-KeepAlive.apk" "$OUT/Sony-BLE-KeepAlive-Magisk.zip"
