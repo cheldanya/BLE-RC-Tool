@@ -1,0 +1,7 @@
+id=sony_ble_keepalive
+name=Sony BLE KeepAlive
+version=0.1.0
+versionCode=1
+author=cheldanya
+description=Minimal read-only GATT battery polling for a paired Sony BLE remote.
+minMagisk=26000
