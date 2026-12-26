@@ -661,6 +661,18 @@ public final class KeepAliveService extends Service {
         return card;
     }
 
+    private void hideRecoveryOverlay() {
+        if (recoveryOverlay != null && windowManager != null) {
+            try {
+                windowManager.removeViewImmediate(recoveryOverlay);
+            } catch (Exception e) {
+                log("Ошибка закрытия recovery overlay: " + e);
+            }
+        }
+        recoveryOverlay = null;
+        recoveryVisible = false;
+    }
+
     private TextView textView(String value, int sizeSp, int color, boolean bold) {
         TextView view = new TextView(this);
         view.setText(value);
@@ -884,11 +896,12 @@ public final class KeepAliveService extends Service {
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float scale = Math.min(getWidth() / 280f, getHeight() / 1000f);
+            float scale = Math.min(getWidth() / 300f, getHeight() / 1000f);
             canvas.save();
-            canvas.translate((getWidth() - 280f * scale) / 2f,
+            canvas.translate((getWidth() - 300f * scale) / 2f,
                     (getHeight() - 1000f * scale) / 2f);
             canvas.scale(scale, scale);
+            canvas.scale(300f / 280f, 1.0f);
 
             // Matte black, fully opaque body. Transparency belongs only to the glass UI.
             fill(Color.rgb(13, 15, 18));
