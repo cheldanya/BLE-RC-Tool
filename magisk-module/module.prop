@@ -1,7 +1,7 @@
 id=sony_ble_keepalive
 name=Sony BLE KeepAlive
-version=0.2.0
-versionCode=2
+version=0.3.0
+versionCode=3
 author=cheldanya
-description=Sony BLE monitor with on-screen recovery instructions and read-only battery polling.
+description=Sony BLE monitor with HID-based full-screen pairing guidance and read-only battery polling.
 minMagisk=26000
