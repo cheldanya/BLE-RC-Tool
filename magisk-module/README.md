@@ -4,7 +4,7 @@ A minimal Magisk module for the paired Sony BLE remote.
 
 ## What it does
 - Installs a tiny helper APK systemlessly; it has no launcher activity or UI.
-- Starts one Android `connectedDevice` foreground service after boot.
+- Starts one Android `connectedDevice` foreground service at boot from the Magisk service script.
 - Connects to the already-paired remote by its known address; it does not scan.
 - Uses only Android `BluetoothGatt` APIs.
 - Reads only Battery Service `0x180F` / characteristic `0x2A19` every 5 minutes.
