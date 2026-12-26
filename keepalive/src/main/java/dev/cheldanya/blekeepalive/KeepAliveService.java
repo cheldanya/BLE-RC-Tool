@@ -418,9 +418,9 @@ public final class KeepAliveService extends Service {
                 lastGattErrorReason = "READ 0x2A19 завершился ошибкой";
                 timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
                 log("READ 0x2A19 завершился ошибкой, GATT status=" + status + ".");
-                showGattFailureOverlay();
+                maybeShowGattFailureOverlay();
             }
-            scheduleNextRead();
+            if (isIntervalDeadlineReached()) scheduleNextRead();
         });
     }
 
@@ -437,8 +437,8 @@ public final class KeepAliveService extends Service {
                 lastGattErrorReason = "Android не принял READ 0x2A19";
                 timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
                 log("Android не принял READ 0x2A19.");
-                showGattFailureOverlay();
-                scheduleNextRead();
+                maybeShowGattFailureOverlay();
+                if (isIntervalDeadlineReached()) scheduleNextRead();
             }
         } catch (SecurityException e) {
             readInFlight = false;
@@ -446,8 +446,8 @@ public final class KeepAliveService extends Service {
             lastGattErrorReason = "READ запрещён системой: " + e.getClass().getSimpleName();
             timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
             log(lastGattErrorReason);
-            showGattFailureOverlay();
-            scheduleNextRead();
+            maybeShowGattFailureOverlay();
+            if (isIntervalDeadlineReached()) scheduleNextRead();
         }
     }
 
@@ -473,15 +473,23 @@ public final class KeepAliveService extends Service {
         int savedBoot = timerPrefs.getInt(PREF_BOOT_COUNT, -1);
         boolean rebooted = bootCount >= 0 && savedBoot >= 0 && bootCount != savedBoot;
 
-        if (savedDue <= 0L || rebooted) {
-            if (timerPrefs.getBoolean(PREF_FAILURE_PENDING, false) && rebooted) {
+        if (rebooted) {
+            if (timerPrefs.getBoolean(PREF_FAILURE_PENDING, false)) {
                 timerPrefs.edit()
                         .putBoolean(PREF_FAILURE_PENDING, false)
                         .putBoolean(PREF_FAILURE_DISMISSED, false)
                         .apply();
             }
-            scheduleIntervalDeadline(now + POLL_INTERVAL_MS, rebooted
-                    ? "после перезагрузки Android" : "первый запуск сервиса");
+            scheduleIntervalDeadline(now + POLL_INTERVAL_MS,
+                    "после перезагрузки Android");
+            return;
+        }
+        if (savedDue <= 0L) {
+            if (timerPrefs.getBoolean(PREF_FAILURE_PENDING, false)) {
+                log("Предыдущая GATT-ошибка уже зафиксирована; новый таймер начнётся только после ручного повтора.");
+                return;
+            }
+            scheduleIntervalDeadline(now + POLL_INTERVAL_MS, "первый запуск сервиса");
             return;
         }
 
@@ -572,6 +580,19 @@ public final class KeepAliveService extends Service {
             timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
             log(lastGattErrorReason);
             showGattFailureOverlay();
+        }
+    }
+
+    private boolean isIntervalDeadlineReached() {
+        long due = timerPrefs == null ? 0L : timerPrefs.getLong(PREF_DUE_ELAPSED, 0L);
+        return due > 0L && SystemClock.elapsedRealtime() >= due;
+    }
+
+    private void maybeShowGattFailureOverlay() {
+        if (isIntervalDeadlineReached()) {
+            showGattFailureOverlay();
+        } else {
+            log("GATT/READ-ошибка зафиксирована, но первое 30-минутное окно ещё не наступило; предупреждение отложено.");
         }
     }
 
@@ -707,7 +728,16 @@ public final class KeepAliveService extends Service {
         log("Пользователь вручную запросил одну новую GATT-попытку.");
         handler.removeCallbacks(initialConnectTask);
         closeGattClientOnly();
+        lastGattErrorStatus = -1;
+        lastGattErrorReason = "Ожидается результат ручной GATT-попытки";
+        timerPrefs.edit()
+                .putBoolean(PREF_FAILURE_PENDING, false)
+                .putBoolean(PREF_FAILURE_DISMISSED, false)
+                .apply();
         gattAttempted = false;
+        scheduleIntervalDeadline(SystemClock.elapsedRealtime() + POLL_INTERVAL_MS,
+                "после ручной попытки");
+        hideGattFailureOverlay();
         connectToRemote();
     }
 
