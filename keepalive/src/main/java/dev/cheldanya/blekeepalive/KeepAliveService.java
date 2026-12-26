@@ -564,6 +564,10 @@ public final class KeepAliveService extends Service {
             return;
         }
 
+        if (alarmManager != null) {
+            try { alarmManager.cancel(intervalAlarmPendingIntent()); }
+            catch (Exception e) { log("Не удалось снять просроченный AlarmManager: " + e); }
+        }
         log("Наступил 30-минутный контроль GATT (источник: " + source +
                 ", просрочка=" + (now - due) / 1000L + " сек).");
 
@@ -726,6 +730,7 @@ public final class KeepAliveService extends Service {
         readInFlight = false;
         closeGattClientOnly();
         log("GATT-монитор остановлен. Автоматических переподключений нет; контрольный срок 30 минут сохранён.");
+        maybeShowGattFailureOverlay();
     }
 
     private void retryFromUserAction() {
