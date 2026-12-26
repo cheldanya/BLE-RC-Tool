@@ -752,67 +752,131 @@ public final class KeepAliveService extends Service {
 
         RemoteIllustrationView(Context context) {
             super(context);
-            setContentDescription("Схема пульта Sony с кнопкой Assistant и кнопками громкости");
+            setContentDescription("Sony voice remote; highlighted Google Assistant and Volume minus buttons");
+        }
+
+        private void fill(Canvas canvas, int color) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(color);
+            paint.setStrokeWidth(1);
+        }
+
+        private void outline(Canvas canvas, int color, float width) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(width);
+            paint.setColor(color);
+        }
+
+        private void label(Canvas canvas, String text, float x, float y, float size, int color) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(color);
+            paint.setTypeface(Typeface.DEFAULT_BOLD);
+            paint.setTextSize(size);
+            paint.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText(text, x, y, paint);
         }
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float scale = Math.min(getWidth() / 260f, getHeight() / 400f);
+            float scale = Math.min(getWidth() / 260f, getHeight() / 560f);
             canvas.save();
             canvas.translate((getWidth() - 260f * scale) / 2f,
-                    (getHeight() - 400f * scale) / 2f);
+                    (getHeight() - 560f * scale) / 2f);
             canvas.scale(scale, scale);
 
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.rgb(6, 10, 17));
-            canvas.drawRoundRect(new RectF(81, 8, 179, 392), 46, 46, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3);
-            paint.setColor(Color.rgb(105, 125, 145));
-            canvas.drawRoundRect(new RectF(81, 8, 179, 392), 46, 46, paint);
+            // Slim RMF-TX800P-style front silhouette.
+            fill(canvas, Color.rgb(9, 13, 20));
+            canvas.drawRoundRect(new RectF(83, 7, 177, 553), 42, 42, paint);
+            outline(canvas, Color.rgb(101, 119, 137), 3);
+            canvas.drawRoundRect(new RectF(83, 7, 177, 553), 42, 42, paint);
 
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.rgb(67, 82, 99));
-            canvas.drawRoundRect(new RectF(112, 28, 148, 33), 3, 3, paint);
+            fill(canvas, Color.rgb(52, 65, 80));
+            canvas.drawCircle(159, 42, 11, paint);
+            fill(canvas, Color.rgb(111, 209, 157));
+            canvas.drawCircle(159, 42, 5, paint);
 
-            paint.setColor(Color.rgb(28, 42, 59));
-            canvas.drawCircle(130, 102, 23, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(4);
-            paint.setColor(Color.rgb(98, 221, 213));
-            canvas.drawCircle(130, 102, 23, paint);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.rgb(98, 221, 213));
-            canvas.drawCircle(130, 102, 5, paint);
+            fill(canvas, Color.rgb(36, 48, 63));
+            canvas.drawCircle(108, 91, 13, paint);
+            canvas.drawCircle(132, 91, 11, paint);
+            canvas.drawCircle(159, 91, 13, paint);
+            label(canvas, "TV", 108, 95, 10, Color.WHITE);
+            fill(canvas, Color.rgb(90, 106, 123));
+            canvas.drawCircle(132, 91, 4, paint);
+            label(canvas, "⚙", 159, 95, 12, Color.WHITE);
 
-            paint.setColor(Color.rgb(34, 49, 67));
-            canvas.drawCircle(130, 183, 41, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(4);
-            paint.setColor(Color.rgb(121, 145, 165));
-            canvas.drawCircle(130, 183, 41, paint);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.rgb(121, 145, 165));
-            canvas.drawCircle(130, 183, 15, paint);
-            canvas.drawRoundRect(new RectF(126, 147, 134, 164), 4, 4, paint);
-            canvas.drawRoundRect(new RectF(126, 202, 134, 219), 4, 4, paint);
-            canvas.drawRoundRect(new RectF(94, 179, 111, 187), 4, 4, paint);
-            canvas.drawRoundRect(new RectF(149, 179, 166, 187), 4, 4, paint);
+            fill(canvas, Color.rgb(36, 48, 63));
+            canvas.drawCircle(108, 139, 13, paint);
+            canvas.drawCircle(159, 139, 13, paint);
+            label(canvas, "↪", 108, 143, 12, Color.WHITE);
+            label(canvas, "123", 159, 143, 9, Color.WHITE);
 
-            paint.setColor(Color.rgb(98, 221, 213));
-            canvas.drawRoundRect(new RectF(112, 253, 148, 277), 12, 12, paint);
-            paint.setColor(Color.rgb(240, 246, 250));
-            paint.setTextSize(19);
-            paint.setTypeface(Typeface.DEFAULT_BOLD);
-            canvas.drawText("+", 123, 271, paint);
-            paint.setColor(Color.rgb(98, 221, 213));
-            canvas.drawRoundRect(new RectF(112, 288, 148, 312), 12, 12, paint);
-            paint.setColor(Color.rgb(240, 246, 250));
-            canvas.drawText("−", 123, 306, paint);
+            // Direction pad.
+            fill(canvas, Color.rgb(30, 42, 57));
+            canvas.drawCircle(130, 224, 52, paint);
+            outline(canvas, Color.rgb(104, 124, 145), 3);
+            canvas.drawCircle(130, 224, 52, paint);
+            fill(canvas, Color.rgb(82, 98, 116));
+            canvas.drawCircle(130, 224, 21, paint);
+            label(canvas, "＋", 130, 231, 19, Color.WHITE);
+            label(canvas, "▲", 130, 183, 12, Color.rgb(190, 202, 215));
+            label(canvas, "▼", 130, 271, 12, Color.rgb(190, 202, 215));
+            label(canvas, "◀", 89, 229, 12, Color.rgb(190, 202, 215));
+            label(canvas, "▶", 171, 229, 12, Color.rgb(190, 202, 215));
 
-            paint.setColor(Color.rgb(72, 91, 109));
-            canvas.drawCircle(130, 345, 5, paint);
+            fill(canvas, Color.rgb(38, 51, 67));
+            canvas.drawCircle(108, 294, 13, paint);
+            canvas.drawCircle(158, 294, 13, paint);
+            label(canvas, "↶", 108, 299, 13, Color.WHITE);
+            label(canvas, "⌂", 158, 299, 14, Color.WHITE);
+
+            // Microphone and highlighted Google Assistant key.
+            fill(canvas, Color.rgb(94, 110, 128));
+            canvas.drawRoundRect(new RectF(126, 321, 134, 337), 4, 4, paint);
+            outline(canvas, Color.rgb(94, 110, 128), 3);
+            canvas.drawArc(new RectF(119, 323, 141, 345), 0, 180, false, paint);
+            fill(canvas, Color.rgb(25, 39, 54));
+            canvas.drawCircle(130, 371, 20, paint);
+            outline(canvas, Color.rgb(98, 221, 213), 5);
+            canvas.drawCircle(130, 371, 25, paint);
+            fill(canvas, Color.rgb(66, 133, 244));
+            canvas.drawCircle(130, 364, 5, paint);
+            fill(canvas, Color.rgb(52, 168, 83));
+            canvas.drawCircle(137, 371, 5, paint);
+            fill(canvas, Color.rgb(251, 188, 5));
+            canvas.drawCircle(130, 378, 5, paint);
+            fill(canvas, Color.rgb(234, 67, 53));
+            canvas.drawCircle(123, 371, 5, paint);
+
+            // Volume and channel rockers; the lower left segment is Volume minus.
+            fill(canvas, Color.rgb(31, 45, 61));
+            canvas.drawRoundRect(new RectF(94, 397, 119, 461), 11, 11, paint);
+            canvas.drawRoundRect(new RectF(142, 397, 167, 461), 11, 11, paint);
+            label(canvas, "+", 106, 419, 17, Color.WHITE);
+            label(canvas, "−", 106, 451, 18, Color.WHITE);
+            label(canvas, "CH", 154, 430, 10, Color.WHITE);
+            label(canvas, "+", 154, 414, 14, Color.WHITE);
+            label(canvas, "−", 154, 451, 14, Color.WHITE);
+            outline(canvas, Color.rgb(98, 221, 213), 4);
+            canvas.drawRoundRect(new RectF(91, 429, 122, 464), 12, 12, paint);
+
+            fill(canvas, Color.rgb(49, 64, 81));
+            canvas.drawCircle(130, 477, 10, paint);
+            canvas.drawCircle(105, 493, 10, paint);
+            canvas.drawCircle(155, 493, 10, paint);
+            label(canvas, "▶", 130, 481, 9, Color.WHITE);
+            label(canvas, "Ⅱ", 105, 497, 10, Color.WHITE);
+            label(canvas, "≡", 155, 497, 10, Color.WHITE);
+
+            fill(canvas, Color.rgb(42, 55, 71));
+            canvas.drawRoundRect(new RectF(94, 515, 166, 529), 6, 6, paint);
+            label(canvas, "YouTube   Netflix", 130, 525, 8, Color.WHITE);
+
+            // Callout rings mark the two buttons to hold together.
+            outline(canvas, Color.rgb(98, 221, 213), 2);
+            canvas.drawCircle(130, 371, 31, paint);
+            canvas.drawRoundRect(new RectF(88, 426, 125, 468), 13, 13, paint);
             canvas.restore();
         }
     }
+
 }
