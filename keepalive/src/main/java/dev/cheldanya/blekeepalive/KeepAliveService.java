@@ -123,7 +123,7 @@ public final class KeepAliveService extends Service {
                 try {
                     if (!REMOTE_MAC.equalsIgnoreCase(device.getAddress())) return;
                     int state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE,
-                            BluetoothDevice.ERROR);
+                            BluetoothAdapter.ERROR);
                     if (state == BluetoothDevice.BOND_BONDED) {
                         log("Пульт снова сопряжён пользователем; запускаю одну попытку соединения.");
                         hideRecoveryOverlay();
@@ -158,9 +158,13 @@ public final class KeepAliveService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         try {
-            startForeground(NOTIFICATION_ID, buildNotification(recoveryRequired),
-                    Build.VERSION.SDK_INT >= 29
-                            ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE : 0);
+            Notification notification = buildNotification(recoveryRequired);
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIFICATION_ID, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
         } catch (SecurityException e) {
             log("Не удалось запустить connectedDevice foreground service: " + e);
             stopSelf(startId);
