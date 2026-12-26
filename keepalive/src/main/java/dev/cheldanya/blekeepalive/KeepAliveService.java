@@ -266,9 +266,13 @@ public final class KeepAliveService extends Service {
         }
 
         String action = intent == null ? null : intent.getAction();
-        ensureIntervalDeadline();
         if (ACTION_INTERVAL_DUE.equals(action)) {
             handleIntervalDue("AlarmManager (ELAPSED_REALTIME)");
+        } else {
+            ensureIntervalDeadline();
+        }
+        if (ACTION_INTERVAL_DUE.equals(action)) {
+            // Deadline handler above already performed the due check.
         } else if (ACTION_SHOW_RECOVERY.equals(action)) {
             scheduleHidStateCheck("notification action", 0L);
         } else if (ACTION_RETRY.equals(action)) {
