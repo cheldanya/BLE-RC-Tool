@@ -19,6 +19,8 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.ArrayAdapter;
@@ -52,6 +54,7 @@ public class MainActivity extends Activity {
     private MaterialButton refreshButton;
     private MaterialButton connectButton;
     private MaterialButton uapiButton;
+    private MaterialButton batteryMonitorButton;
     private MaterialButton saveButton;
     private MaterialButton copyButton;
     private final List<BluetoothDevice> bonded = new ArrayList<>();
@@ -66,6 +69,28 @@ public class MainActivity extends Activity {
     private int readFinished = 0;
     private int readSucceeded = 0;
     private int readSkipped = 0;
+
+    private static final UUID BATTERY_SERVICE_UUID =
+        UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb");
+    private static final UUID BATTERY_LEVEL_UUID =
+        UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb");
+    private static final long BATTERY_POLL_INTERVAL_MS = 5 * 60 * 1000L;
+    private final Handler batteryHandler = new Handler(Looper.getMainLooper());
+    private boolean batteryMonitorMode = false;
+    private BluetoothGattCharacteristic batteryLevelCharacteristic;
+    private final Runnable batteryPoll = () -> {
+        if (!batteryMonitorMode || gatt == null || batteryLevelCharacteristic == null) return;
+        log("Плановый опрос заряда пульта…");
+        try {
+            if (!gatt.readCharacteristic(batteryLevelCharacteristic)) {
+                log("Не удалось начать READ уровня заряда; повторю через 5 минут.");
+                scheduleBatteryPoll();
+            }
+        } catch (SecurityException e) {
+            log("Нет разрешения для READ уровня заряда: " + e.getMessage());
+            scheduleBatteryPoll();
+        }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -138,6 +163,13 @@ public class MainActivity extends Activity {
         connectButton = button("Подключить и прочитать GATT", true);
         root.addView(connectButton, withBottomMargin(connectButton, 8));
         connectButton.setOnClickListener(v -> connectSelected());
+
+        batteryMonitorButton = button("Мониторить заряд · 5 мин", false);
+        root.addView(batteryMonitorButton, withBottomMargin(batteryMonitorButton, 8));
+        batteryMonitorButton.setOnClickListener(v -> {
+            if (batteryMonitorMode) stopBatteryMonitor(true);
+            else connectBatteryMonitor();
+        });
 
         uapiButton = button("Безопасная проверка UAPI", false);
         root.addView(uapiButton, withBottomMargin(uapiButton, 8));
@@ -291,6 +323,75 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void connectBatteryMonitor() {
+        if (bonded.isEmpty() || devices.getSelectedItemPosition() >= bonded.size()) {
+            log("Сначала выбери сопряжённый пульт.");
+            return;
+        }
+        closeGatt();
+        resetReadCounters();
+        batteryMonitorMode = true;
+        batteryLevelCharacteristic = null;
+        setOperationState("Мониторинг заряда · подключение…", 0, true);
+        BluetoothDevice device = bonded.get(devices.getSelectedItemPosition());
+        try {
+            log("\n=== BATTERY KEEP-ALIVE TEST ===");
+            log("Подключение к " + device.getAddress() +
+                "; только READ стандартной характеристики 0x2A19 каждые 5 минут.");
+            gatt = device.connectGatt(this, false, callback, BluetoothDevice.TRANSPORT_LE);
+            if (gatt == null) {
+                batteryMonitorMode = false;
+                setOperationState("Не удалось создать GATT-подключение", 0, false);
+            }
+        } catch (SecurityException e) {
+            batteryMonitorMode = false;
+            setOperationState("Нет разрешения Bluetooth", 0, false);
+            log("Battery monitor connection permission error: " + e);
+        }
+    }
+
+    private void scheduleBatteryPoll() {
+        batteryHandler.removeCallbacks(batteryPoll);
+        if (batteryMonitorMode && gatt != null && batteryLevelCharacteristic != null) {
+            batteryHandler.postDelayed(batteryPoll, BATTERY_POLL_INTERVAL_MS);
+            setOperationState("Мониторинг заряда · следующий опрос через 5 минут", 100, false);
+        }
+    }
+
+    private void handleBatteryRead(byte[] value, int status) {
+        batteryHandler.removeCallbacks(batteryPoll);
+        if (status == BluetoothGatt.GATT_SUCCESS && value != null && value.length > 0) {
+            int level = value[0] & 0xFF;
+            if (level <= 100) {
+                log("BATTERY READ 0x2A19 status=0 value=" + hex(value) + " → " + level + "%");
+                setOperationState("Пульт подключён · заряд " + level +
+                    "% · следующий опрос через 5 минут", 100, false);
+            } else {
+                log("BATTERY READ: необычное значение " + hex(value));
+                setOperationState("Пульт подключён · получено нестандартное значение заряда", 100, false);
+            }
+        } else {
+            log("BATTERY READ ошибка · GATT status=" + status);
+            setOperationState("Ошибка чтения заряда · повтор через 5 минут", 0, false);
+        }
+        scheduleBatteryPoll();
+    }
+
+    private void stopBatteryMonitor(boolean disconnect) {
+        batteryMonitorMode = false;
+        batteryHandler.removeCallbacks(batteryPoll);
+        batteryLevelCharacteristic = null;
+        if (disconnect && gatt != null) {
+            try { gatt.disconnect(); gatt.close(); } catch (SecurityException ignored) {}
+            gatt = null;
+        }
+        if (batteryMonitorButton != null) {
+            batteryMonitorButton.setText("Мониторить заряд · 5 мин");
+        }
+        setOperationState("Мониторинг заряда остановлен", 0, false);
+        log("Мониторинг заряда остановлен.");
+    }
+
     private void startUapiRead() {
         if (bonded.isEmpty() || devices.getSelectedItemPosition() >= bonded.size()) {
             log("Сначала выбери сопряжённый пульт.");
@@ -326,7 +427,10 @@ public class MainActivity extends Activity {
                 log("Connection state: status=" + status + ", state=" + stateName(newState));
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     log("GATT connection failed.");
-                    if (uapiMode && uapiReader != null) {
+                    if (batteryMonitorMode) {
+                        stopBatteryMonitor(false);
+                        setOperationState("Ошибка подключения · GATT " + status, 0, false);
+                    } else if (uapiMode && uapiReader != null) {
                         uapiReader.onDisconnected();
                     } else {
                         reading = false;
@@ -348,7 +452,10 @@ public class MainActivity extends Activity {
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     readQueue.clear();
-                    if (uapiMode && uapiReader != null) {
+                    if (batteryMonitorMode) {
+                        stopBatteryMonitor(false);
+                        setOperationState("Пульт отключился · мониторинг остановлен", 0, false);
+                    } else if (uapiMode && uapiReader != null) {
                         uapiReader.onDisconnected();
                     } else {
                         reading = false;
@@ -368,6 +475,29 @@ public class MainActivity extends Activity {
                         reading = false;
                         uapiMode = false;
                         setOperationState("Ошибка обнаружения служб · " + status, 0, false);
+                    }
+                    return;
+                }
+                if (batteryMonitorMode) {
+                    BluetoothGattService batteryService = source.getService(BATTERY_SERVICE_UUID);
+                    batteryLevelCharacteristic = batteryService == null ? null :
+                        batteryService.getCharacteristic(BATTERY_LEVEL_UUID);
+                    if (batteryLevelCharacteristic == null ||
+                            (batteryLevelCharacteristic.getProperties() &
+                                BluetoothGattCharacteristic.PROPERTY_READ) == 0) {
+                        log("Battery Service 0x180F / READ 0x2A19 не найдены. Мониторинг невозможен.");
+                        stopBatteryMonitor(true);
+                        return;
+                    }
+                    log("Battery Service найдена. Начинаю чтение 0x2A19.");
+                    try {
+                        if (!source.readCharacteristic(batteryLevelCharacteristic)) {
+                            log("Не удалось начать первое чтение уровня заряда.");
+                            scheduleBatteryPoll();
+                        }
+                    } catch (SecurityException e) {
+                        log("Ошибка доступа к чтению заряда: " + e.getMessage());
+                        stopBatteryMonitor(true);
                     }
                     return;
                 }
@@ -495,6 +625,10 @@ public class MainActivity extends Activity {
                 log("READ " + characteristic.getUuid() + " status=" + status +
                     (status == BluetoothGatt.GATT_SUCCESS ? " value=" + hex(value) +
                     " text=\"" + printable(value) + "\"" : ""));
+                if (batteryMonitorMode && characteristic.getUuid().equals(BATTERY_LEVEL_UUID)) {
+                    handleBatteryRead(value, status);
+                    return;
+                }
                 readFinished++;
                 if (status == BluetoothGatt.GATT_SUCCESS) readSucceeded++; else readSkipped++;
                 updateReadProgress();
@@ -505,6 +639,10 @@ public class MainActivity extends Activity {
         @Override public void onCharacteristicRead(BluetoothGatt source,
                 BluetoothGattCharacteristic characteristic, byte[] value, int status) {
             runOnUiThread(() -> {
+                if (batteryMonitorMode && characteristic.getUuid().equals(BATTERY_LEVEL_UUID)) {
+                    handleBatteryRead(value, status);
+                    return;
+                }
                 log("READ " + characteristic.getUuid() + " status=" + status +
                     (status == BluetoothGatt.GATT_SUCCESS ? " value=" + hex(value) +
                     " text=\"" + printable(value) + "\"" : ""));
@@ -579,6 +717,11 @@ public class MainActivity extends Activity {
             if (uapiButton != null) {
                 uapiButton.setEnabled(!busy);
                 uapiButton.setText(busy ? "UAPI выполняется…" : "Безопасная проверка UAPI");
+            }
+            if (batteryMonitorButton != null) {
+                batteryMonitorButton.setEnabled(true);
+                batteryMonitorButton.setText(batteryMonitorMode ?
+                    "Остановить мониторинг заряда" : "Мониторить заряд · 5 мин");
             }
             if (refreshButton != null) refreshButton.setEnabled(!busy);
             if (saveButton != null) saveButton.setEnabled(!busy && report.length() > 0);
@@ -688,6 +831,9 @@ public class MainActivity extends Activity {
     }
 
     private void closeGatt() {
+        batteryMonitorMode = false;
+        batteryHandler.removeCallbacks(batteryPoll);
+        batteryLevelCharacteristic = null;
         if (uapiReader != null) {
             uapiReader.cancel();
             uapiReader = null;
