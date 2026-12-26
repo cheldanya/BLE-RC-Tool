@@ -154,7 +154,7 @@ public final class KeepAliveService extends Service {
             finishGattSession("GATT connection/service discovery timeout");
         }
     };
-    private final Runnable pollTask = this::handleIntervalDue;
+    private final Runnable pollTask = () -> handleIntervalDue("Handler elapsedRealtime");
     private final Runnable initialConnectTask = this::connectToRemote;
 
     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
