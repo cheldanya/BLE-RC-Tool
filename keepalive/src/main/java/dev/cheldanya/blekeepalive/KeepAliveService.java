@@ -273,6 +273,8 @@ public final class KeepAliveService extends Service {
     }
 
     private void closeGattClientOnly() {
+        handler.removeCallbacks(readTimeoutTask);
+        readInFlight = false;
         BluetoothGatt old = gatt;
         gatt = null;
         connectionInProgress = false;
