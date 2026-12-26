@@ -511,9 +511,9 @@ public final class KeepAliveService extends Service {
             glass.setPadding(dp(32), dp(24), dp(32), dp(24));
             GradientDrawable glassBackground = new GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
-                    new int[] { Color.argb(48, 225, 233, 241), Color.argb(26, 160, 178, 195) });
+                    new int[] { Color.argb(62, 225, 233, 241), Color.argb(38, 160, 178, 195) });
             glassBackground.setCornerRadius(dp(30));
-            glassBackground.setStroke(dp(1), Color.argb(62, 237, 243, 248));
+            glassBackground.setStroke(dp(1), Color.argb(78, 237, 243, 248));
             glass.setBackground(glassBackground);
             if (Build.VERSION.SDK_INT >= 21) glass.setElevation(dp(18));
 
@@ -638,7 +638,7 @@ public final class KeepAliveService extends Service {
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(16), dp(10), dp(16), dp(10));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(30, 226, 234, 241));
+        bg.setColor(Color.argb(42, 226, 234, 241));
         bg.setCornerRadius(dp(18));
         bg.setStroke(dp(1), Color.argb(42, 244, 247, 250));
         card.setBackground(bg);
@@ -892,11 +892,11 @@ public final class KeepAliveService extends Service {
 
             // Matte black, fully opaque body. Transparency belongs only to the glass UI.
             fill(Color.rgb(13, 15, 18));
-            canvas.drawRoundRect(new RectF(22, 8, 258, 992), 27, 27, paint);
+            canvas.drawRoundRect(new RectF(22, 8, 258, 992), 17, 17, paint);
             stroke(Color.rgb(82, 88, 96), 3);
-            canvas.drawRoundRect(new RectF(22, 8, 258, 992), 27, 27, paint);
+            canvas.drawRoundRect(new RectF(22, 8, 258, 992), 17, 17, paint);
             fill(Color.rgb(23, 26, 31));
-            canvas.drawRoundRect(new RectF(28, 14, 252, 986), 23, 23, paint);
+            canvas.drawRoundRect(new RectF(28, 14, 252, 986), 14, 14, paint);
 
             button(canvas, 205, 64, 17, "⏻", Color.rgb(166, 177, 157));
             button(canvas, 91, 150, 21, "TV", Color.rgb(224, 226, 229));
@@ -935,6 +935,11 @@ public final class KeepAliveService extends Service {
             canvas.drawLine(146, 622, 146, 628, paint);
             canvas.drawLine(136, 628, 156, 628, paint);
 
+            // Opaque dark round key; the four coloured points sit on its surface.
+            fill(Color.rgb(29, 32, 37));
+            canvas.drawCircle(146, 679, 23, paint);
+            stroke(Color.rgb(70, 75, 82), 1.5f);
+            canvas.drawCircle(146, 679, 23, paint);
             // Google Assistant's four subdued coloured points, on its own physical key.
             fill(Color.rgb(48, 105, 171));
             canvas.drawCircle(137, 671, 8, paint);
