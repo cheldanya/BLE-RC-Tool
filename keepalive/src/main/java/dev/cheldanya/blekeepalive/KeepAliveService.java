@@ -71,7 +71,7 @@ public final class KeepAliveService extends Service {
     private static final UUID BATTERY_LEVEL =
             UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb");
 
-    private static final long POLL_INTERVAL_MS = 30L * 60L * 1000L;
+    private static final long POLL_INTERVAL_MS = 5L * 60L * 1000L;
     private static final long RETRY_DELAY_MS = 2L * 60L * 1000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -296,7 +296,7 @@ public final class KeepAliveService extends Service {
 
                 if (status == BluetoothGatt.GATT_SUCCESS &&
                         newState == BluetoothProfile.STATE_CONNECTED) {
-                    log("GATT подключён. Запрашиваю список сервисов; HID-службу не читаю.");
+                    log("GATT подключён. Запрашиваю Battery Service; HID-службу не читаю.");
                     handler.postDelayed(phaseTimeoutTask, 20_000L);
                     boolean started;
                     try {
@@ -364,7 +364,8 @@ public final class KeepAliveService extends Service {
                 int level = copy[0] & 0xFF;
                 if (level <= 100) {
                     log("READ 0x2A19 успешно: " + level + "% (hex=" +
-                            String.format(Locale.US, "%02X", level) + ").");
+                            String.format(Locale.US, "%02X", level) +
+                            ", bytes=" + copy.length + ").");
                 } else {
                     log("READ 0x2A19 вернул нестандартное значение: " + level + ".");
                 }
@@ -383,7 +384,7 @@ public final class KeepAliveService extends Service {
             if (readInFlight) {
                 handler.removeCallbacks(readTimeoutTask);
                 handler.postDelayed(readTimeoutTask, 30_000L);
-                log("Отправлен один штатный GATT READ 0x2A19.");
+                log("Отправлен штатный GATT READ 0x2A19; следующий опрос через 5 минут после ответа.");
             } else {
                 log("Android не принял READ 0x2A19; повторю только по расписанию.");
                 scheduleNextRead();
