@@ -73,6 +73,7 @@ public final class KeepAliveService extends Service {
     private static final String PREF_BOOT_COUNT = "boot_count";
     private static final String PREF_FAILURE_PENDING = "gatt_failure_pending";
     private static final String PREF_FAILURE_DISMISSED = "gatt_failure_dismissed";
+    private static final String PREF_FAILURE_ELIGIBLE = "gatt_failure_eligible";
     private static final int INTERVAL_ALARM_REQUEST = 18030;
 
     // Previously confirmed paired Sony remote. No BLE scan is performed.
@@ -80,6 +81,8 @@ public final class KeepAliveService extends Service {
     private static final int REMOTE_VENDOR_ID = 0x054c;
     private static final int REMOTE_PRODUCT_ID = 0x0c99;
     private static final long HID_DISCONNECT_GRACE_MS = 2500L;
+    private static final long HID_CONNECTED_STABLE_MS = 7000L;
+    private static final int MAX_INTERVAL_CYCLE_ATTEMPTS = 2;
     private static final UUID BATTERY_SERVICE =
             UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb");
     private static final UUID BATTERY_LEVEL =
@@ -95,6 +98,11 @@ public final class KeepAliveService extends Service {
     private String lastGattErrorReason = "GATT-соединение ещё не установлено";
     private View failureOverlay;
     private boolean failureOverlayVisible = false;
+    private boolean intervalCycleActive = false;
+    private boolean intervalRetryScheduled = false;
+    private boolean intervalConnectPendingRead = false;
+    private int intervalCycleAttempts = 0;
+    private boolean hidStableCheckPending = false;
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic batteryCharacteristic;
     private WindowManager windowManager;
@@ -108,17 +116,49 @@ public final class KeepAliveService extends Service {
         boolean connected = isRemoteInputConnected();
         if (connected) {
             if (recoveryVisible) {
-                log("HID-пульт появился в Android InputManager; закрываю экран восстановления.");
+                if (!hidStableCheckPending) {
+                    hidStableCheckPending = true;
+                    log("HID появился; жду стабильного соединения " +
+                            (HID_CONNECTED_STABLE_MS / 1000L) +
+                            " секунд, чтобы не мигать экраном при первом обрыве.");
+                    handler.postDelayed(hidConnectedStableTask, HID_CONNECTED_STABLE_MS);
+                }
             } else {
                 log("HID-пульт подключён (VID:PID 054c:0c99).");
+                recoveryRequired = false;
+                updateNotification(false);
             }
+        } else {
+            handler.removeCallbacks(hidConnectedStableTask);
+            hidStableCheckPending = false;
+            recoveryRequired = true;
+            if (!recoveryVisible) {
+                showRecoveryOverlay("Пульт не подключён как HID-устройство (" +
+                        pendingHidCheckReason + ").");
+            } else {
+                log("HID всё ещё отсутствует; экран сопряжения уже открыт.");
+            }
+        }
+    };
+
+    private final Runnable hidConnectedStableTask = () -> {
+        hidStableCheckPending = false;
+        if (!isRemoteInputConnected()) {
+            log("HID не продержался весь интервал подтверждения; экран сопряжения оставляю открытым.");
+            return;
+        }
+        if (recoveryVisible) {
+            log("HID стабилен; закрываю экран восстановления.");
             recoveryRequired = false;
             hideRecoveryOverlay();
             updateNotification(false);
-        } else {
-            recoveryRequired = true;
-            showRecoveryOverlay("Пульт не подключён как HID-устройство (" +
-                    pendingHidCheckReason + ").");
+        }
+        if (timerPrefs != null &&
+                timerPrefs.getBoolean(PREF_FAILURE_PENDING, false) &&
+                timerPrefs.getBoolean(PREF_FAILURE_ELIGIBLE, false) &&
+                !timerPrefs.getBoolean(PREF_FAILURE_DISMISSED, false) &&
+                !intervalCycleActive) {
+            showGattFailureOverlay();
         }
     };
 
@@ -156,6 +196,17 @@ public final class KeepAliveService extends Service {
     };
     private final Runnable pollTask = () -> handleIntervalDue("Handler elapsedRealtime");
     private final Runnable initialConnectTask = this::connectToRemote;
+    private final Runnable intervalRetryTask = () -> {
+        intervalRetryScheduled = false;
+        if (!intervalCycleActive) return;
+        if (gatt != null && batteryCharacteristic != null && !connectionInProgress) {
+            log("Немедленный повтор: GATT ещё подключён, повторяю READ 0x2A19.");
+            readBattery();
+        } else {
+            log("Немедленный повтор: GATT отсутствует, создаю одну новую LE-сессию.");
+            connectToRemote(true);
+        }
+    };
 
     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -288,9 +339,23 @@ public final class KeepAliveService extends Service {
     }
 
     private void connectToRemote() {
-        if (gattAttempted || gatt != null || connectionInProgress) {
-            if (gattAttempted) log("Единственная автоматическая GATT-попытка уже использована; автоповтор запрещён.");
+        connectToRemote(false);
+    }
+
+    private void connectToRemote(boolean intervalRecovery) {
+        if (gatt != null || connectionInProgress) return;
+        if (!intervalRecovery && gattAttempted) {
+            log("Стартовая GATT-попытка уже использована; до первого 30-минутного срока автоповтор запрещён.");
             return;
+        }
+        if (intervalRecovery) {
+            if (!intervalCycleActive) return;
+            if (intervalCycleAttempts >= MAX_INTERVAL_CYCLE_ATTEMPTS) {
+                failIntervalCycle(lastGattErrorReason, lastGattErrorStatus);
+                return;
+            }
+            intervalCycleAttempts++;
+            intervalConnectPendingRead = true;
         }
 
         try {
@@ -303,14 +368,20 @@ public final class KeepAliveService extends Service {
 
             BluetoothDevice remote = adapter.getRemoteDevice(REMOTE_MAC);
             if (remote.getBondState() != BluetoothDevice.BOND_BONDED) {
-                log("Пульт сейчас не сопряжён с телевизором. Не удаляю и не создаю bond автоматически; экран определяется по HID-состоянию.");
+                intervalConnectPendingRead = false;
+                handleGattAttemptFailure("Пульт сейчас не сопряжён с телевизором", -1);
                 return;
             }
 
             gattAttempted = true;
             connectionInProgress = true;
-            log("Единственная автоматическая LE-попытка к ранее сопряжённому пульту " + REMOTE_MAC +
-                    ". BLE scan и автоматические повторы отключены.");
+            if (intervalRecovery) {
+                log("Контрольная LE-попытка " + intervalCycleAttempts + "/" +
+                        MAX_INTERVAL_CYCLE_ATTEMPTS + " к ранее сопряжённому пульту " + REMOTE_MAC + ".");
+            } else {
+                log("Единственная стартовая LE-попытка к ранее сопряжённому пульту " + REMOTE_MAC +
+                        ". До первого 30-минутного срока автопереподключений не будет.");
+            }
             gatt = remote.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
             if (gatt == null) {
                 connectionInProgress = false;
@@ -321,12 +392,12 @@ public final class KeepAliveService extends Service {
             }
         } catch (SecurityException e) {
             connectionInProgress = false;
-            log("BLUETOOTH_CONNECT не выдан: " + e);
-            log("GATT-монитор не получил доступ; состояние экрана определяется отдельно по HID.");
+            intervalConnectPendingRead = false;
+            handleGattAttemptFailure("BLUETOOTH_CONNECT не выдан: " + e.getClass().getSimpleName(), -1);
         } catch (IllegalArgumentException e) {
             connectionInProgress = false;
-            log("Некорректный адрес сопряжённого устройства: " + e);
-            log("GATT-монитор не нашёл устройство; состояние экрана определяется отдельно по HID.");
+            intervalConnectPendingRead = false;
+            handleGattAttemptFailure("Некорректный адрес сопряжённого устройства", -1);
         }
     }
 
@@ -412,47 +483,107 @@ public final class KeepAliveService extends Service {
                     lastGattErrorReason = "";
                     timerPrefs.edit()
                             .putBoolean(PREF_FAILURE_PENDING, false)
+                            .putBoolean(PREF_FAILURE_ELIGIBLE, false)
                             .putBoolean(PREF_FAILURE_DISMISSED, false)
                             .apply();
+                    hideGattFailureOverlay();
+                    if (intervalCycleActive) completeIntervalCycle();
                 } else {
-                    log("READ 0x2A19 вернул нестандартное значение: " + level + ".");
+                    handleGattAttemptFailure("READ 0x2A19 вернул нестандартное значение " + level, -1);
                 }
             } else {
-                lastGattErrorStatus = status;
-                lastGattErrorReason = "READ 0x2A19 завершился ошибкой";
-                timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
-                log("READ 0x2A19 завершился ошибкой, GATT status=" + status + ".");
-                maybeShowGattFailureOverlay();
+                handleGattAttemptFailure(
+                        "READ 0x2A19 завершился ошибкой, GATT status=" + status, status);
             }
-            if (isIntervalDeadlineReached()) scheduleNextRead();
         });
     }
 
     private void readBattery() {
-        if (gatt == null || batteryCharacteristic == null || readInFlight) return;
+        if (readInFlight) return;
+        if (gatt == null || batteryCharacteristic == null) {
+            if (intervalCycleActive) {
+                handleGattAttemptFailure("Нельзя прочитать батарею: GATT или характеристика отсутствует", -1);
+            }
+            return;
+        }
+
+        if (intervalCycleActive && !intervalConnectPendingRead) {
+            intervalCycleAttempts++;
+        }
+        intervalConnectPendingRead = false;
+
         try {
             readInFlight = gatt.readCharacteristic(batteryCharacteristic);
             if (readInFlight) {
                 handler.removeCallbacks(readTimeoutTask);
                 handler.postDelayed(readTimeoutTask, 30_000L);
-                log("Отправлен штатный GATT READ 0x2A19; следующий опрос через 30 минут после ответа.");
+                log("Отправлен штатный GATT READ 0x2A19" +
+                        (intervalCycleActive ? " (попытка " + intervalCycleAttempts +
+                                "/" + MAX_INTERVAL_CYCLE_ATTEMPTS + ")." : " (стартовый запрос)."));
             } else {
-                lastGattErrorStatus = -1;
-                lastGattErrorReason = "Android не принял READ 0x2A19";
-                timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
-                log("Android не принял READ 0x2A19.");
-                maybeShowGattFailureOverlay();
-                if (isIntervalDeadlineReached()) scheduleNextRead();
+                handleGattAttemptFailure("Android не принял READ 0x2A19", -1);
             }
         } catch (SecurityException e) {
             readInFlight = false;
-            lastGattErrorStatus = -1;
-            lastGattErrorReason = "READ запрещён системой: " + e.getClass().getSimpleName();
-            timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
-            log(lastGattErrorReason);
-            maybeShowGattFailureOverlay();
-            if (isIntervalDeadlineReached()) scheduleNextRead();
+            handleGattAttemptFailure(
+                    "READ запрещён системой: " + e.getClass().getSimpleName(), -1);
         }
+    }
+
+    private void handleGattAttemptFailure(String reason, int status) {
+        lastGattErrorStatus = status;
+        lastGattErrorReason = reason;
+        timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
+        log(reason + (status >= 0
+                ? " (GATT status=" + status + ", 0x" +
+                        String.format(Locale.US, "%02X", status) + ")."
+                : "."));
+        if (intervalCycleActive) {
+            scheduleIntervalRetry();
+        } else {
+            log("Это стартовая GATT-сессия: не переподключаюсь немедленно; контрольная попытка будет только по первому 30-минутному сроку.");
+        }
+    }
+
+    private void scheduleIntervalRetry() {
+        if (!intervalCycleActive) return;
+        if (intervalCycleAttempts >= MAX_INTERVAL_CYCLE_ATTEMPTS) {
+            failIntervalCycle(lastGattErrorReason, lastGattErrorStatus);
+            return;
+        }
+        if (intervalRetryScheduled) return;
+        intervalRetryScheduled = true;
+        log("Повторяю GATT немедленно один раз после сбоя текущего 30-минутного контроля.");
+        handler.postDelayed(intervalRetryTask, 500L);
+    }
+
+    private void completeIntervalCycle() {
+        intervalCycleActive = false;
+        intervalRetryScheduled = false;
+        intervalConnectPendingRead = false;
+        intervalCycleAttempts = 0;
+        handler.removeCallbacks(intervalRetryTask);
+        log("Контрольный GATT READ успешен; следующий цикл через 30 минут.");
+        scheduleNextRead();
+    }
+
+    private void failIntervalCycle(String reason, int status) {
+        intervalCycleActive = false;
+        intervalRetryScheduled = false;
+        intervalConnectPendingRead = false;
+        handler.removeCallbacks(intervalRetryTask);
+        lastGattErrorStatus = status;
+        lastGattErrorReason = reason;
+        timerPrefs.edit()
+                .putBoolean(PREF_FAILURE_PENDING, true)
+                .putBoolean(PREF_FAILURE_ELIGIBLE, true)
+                .putBoolean(PREF_FAILURE_DISMISSED, false)
+                .apply();
+        log("Обе попытки контрольного GATT-цикла не удались. " + reason +
+                (status >= 0 ? " (status=" + status + ")." : "."));
+        scheduleIntervalDeadline(SystemClock.elapsedRealtime() + POLL_INTERVAL_MS,
+                "следующий контроль после ошибки");
+        showGattFailureOverlay();
     }
 
     private void scheduleNextRead() {
@@ -481,6 +612,7 @@ public final class KeepAliveService extends Service {
             if (timerPrefs.getBoolean(PREF_FAILURE_PENDING, false)) {
                 timerPrefs.edit()
                         .putBoolean(PREF_FAILURE_PENDING, false)
+                        .putBoolean(PREF_FAILURE_ELIGIBLE, false)
                         .putBoolean(PREF_FAILURE_DISMISSED, false)
                         .apply();
             }
@@ -556,7 +688,11 @@ public final class KeepAliveService extends Service {
                 timerPrefs.getLong(PREF_DUE_ELAPSED, nextIntervalDeadlineElapsed);
 
         if (due <= 0L) {
-            ensureIntervalDeadline();
+            if (intervalCycleActive) {
+                log("Контрольный GATT-цикл уже выполняется; повторный сигнал таймера игнорирую.");
+            } else {
+                ensureIntervalDeadline();
+            }
             return;
         }
         if (now < due) {
@@ -571,23 +707,23 @@ public final class KeepAliveService extends Service {
         log("Наступил 30-минутный контроль GATT (источник: " + source +
                 ", просрочка=" + (now - due) / 1000L + " сек).");
 
-        if (gatt != null && batteryCharacteristic != null) {
-            log("GATT-клиент жив; запускаю READ 0x2A19 по сроку таймера.");
-            readBattery();
-            return;
-        }
-
-        timerPrefs.edit().putLong(PREF_DUE_ELAPSED, 0L).apply();
+        timerPrefs.edit()
+                .putLong(PREF_DUE_ELAPSED, 0L)
+                .putBoolean(PREF_FAILURE_DISMISSED, false)
+                .putBoolean(PREF_FAILURE_ELIGIBLE, false)
+                .apply();
         nextIntervalDeadlineElapsed = 0L;
-        if (timerPrefs.getBoolean(PREF_FAILURE_PENDING, false)) {
-            log("К контрольному сроку GATT уже отсутствует. Показываю диагностическое окно.");
-            showGattFailureOverlay();
+        intervalCycleActive = true;
+        intervalCycleAttempts = 0;
+        intervalConnectPendingRead = false;
+        intervalRetryScheduled = false;
+
+        if (gatt != null && batteryCharacteristic != null) {
+            log("GATT-клиент подключён; выполняю контрольный READ.");
+            readBattery();
         } else {
-            lastGattErrorStatus = -1;
-            lastGattErrorReason = "К контрольному сроку GATT-соединение не установлено";
-            timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
-            log(lastGattErrorReason);
-            showGattFailureOverlay();
+            log("GATT к контрольному сроку отсутствует; запускаю LE-попытку восстановления.");
+            connectToRemote(true);
         }
     }
 
@@ -596,16 +732,14 @@ public final class KeepAliveService extends Service {
         return due > 0L && SystemClock.elapsedRealtime() >= due;
     }
 
-    private void maybeShowGattFailureOverlay() {
-        if (isIntervalDeadlineReached()) {
-            showGattFailureOverlay();
-        } else {
-            log("GATT/READ-ошибка зафиксирована, но первое 30-минутное окно ещё не наступило; предупреждение отложено.");
-        }
-    }
-
     private void showGattFailureOverlay() {
-        if (failureOverlayVisible || timerPrefs.getBoolean(PREF_FAILURE_DISMISSED, false)) return;
+        if (failureOverlayVisible ||
+                !timerPrefs.getBoolean(PREF_FAILURE_ELIGIBLE, false) ||
+                timerPrefs.getBoolean(PREF_FAILURE_DISMISSED, false)) return;
+        if (recoveryVisible) {
+            log("GATT-диагностику откладываю: сейчас показана инструкция сопряжения; не накладываю второе окно.");
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
             log("Не могу показать окно GATT-ошибки: отсутствует SYSTEM_ALERT_WINDOW.");
             return;
@@ -720,27 +854,29 @@ public final class KeepAliveService extends Service {
     }
 
     private void finishGattSession(String reason, int status) {
-        lastGattErrorStatus = status;
-        lastGattErrorReason = reason;
-        timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
-        log(reason + ".");
         handler.removeCallbacks(phaseTimeoutTask);
         handler.removeCallbacks(readTimeoutTask);
         batteryCharacteristic = null;
         readInFlight = false;
+        intervalConnectPendingRead = false;
         closeGattClientOnly();
-        log("GATT-монитор остановлен. Автоматических переподключений нет; контрольный срок 30 минут сохранён.");
-        maybeShowGattFailureOverlay();
+        handleGattAttemptFailure(reason, status);
     }
 
     private void retryFromUserAction() {
         log("Пользователь вручную запросил одну новую GATT-попытку.");
         handler.removeCallbacks(initialConnectTask);
+        handler.removeCallbacks(intervalRetryTask);
         closeGattClientOnly();
+        intervalCycleActive = false;
+        intervalRetryScheduled = false;
+        intervalConnectPendingRead = false;
+        intervalCycleAttempts = 0;
         lastGattErrorStatus = -1;
         lastGattErrorReason = "Ожидается результат ручной GATT-попытки";
         timerPrefs.edit()
                 .putBoolean(PREF_FAILURE_PENDING, false)
+                .putBoolean(PREF_FAILURE_ELIGIBLE, false)
                 .putBoolean(PREF_FAILURE_DISMISSED, false)
                 .apply();
         gattAttempted = false;
