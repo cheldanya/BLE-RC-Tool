@@ -7,11 +7,12 @@ exec >> "$LOG" 2>&1
 
 echo "===== Sony BLE KeepAlive boot: $(date) ====="
 
-# Wait until Android's Package Manager and the systemless app are ready.
+# service.sh runs in Magisk late_start service mode.
+# Wait for Android boot completion, then only a short package-manager settling interval.
 while [ "$(getprop sys.boot_completed)" != "1" ]; do
     sleep 2
 done
-sleep 8
+sleep 2
 
 if ! pm path "$PKG" >/dev/null 2>&1; then
     echo "ERROR: package $PKG is not installed from the Magisk module."
