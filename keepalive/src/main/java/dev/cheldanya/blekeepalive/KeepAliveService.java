@@ -110,8 +110,10 @@ public final class KeepAliveService extends Service {
                 } else if (state == BluetoothAdapter.STATE_TURNING_OFF ||
                         state == BluetoothAdapter.STATE_OFF) {
                     handler.removeCallbacks(pollTask);
+                    handler.removeCallbacks(retryTask);
                     batteryCharacteristic = null;
                     closeGattClientOnly();
+                    if (!recoveryRequired) reconnectAttempts = 0;
                     log("Bluetooth выключается/выключен; GATT-клиент закрыт без raw HCI-команд.");
                 }
                 return;
