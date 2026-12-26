@@ -1,5 +1,4 @@
 #!/system/bin/sh
-MODDIR=${0%/*}
 PKG="dev.cheldanya.blekeepalive"
 LOG="/data/adb/sony-ble-keepalive-magisk.log"
 
@@ -22,7 +21,6 @@ fi
 pm grant "$PKG" android.permission.BLUETOOTH_CONNECT
 echo "BLUETOOTH_CONNECT grant requested."
 
-# BootReceiver starts the connectedDevice foreground service.
-# This explicit start is a fallback in case the boot broadcast raced Package Manager.
+# Start the service only after the permission is granted.
 am start-foreground-service --user 0 -n "$PKG/.KeepAliveService"
 echo "Foreground service start requested."
