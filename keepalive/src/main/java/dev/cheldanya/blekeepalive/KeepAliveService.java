@@ -50,6 +50,13 @@ public final class KeepAliveService extends Service {
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic batteryCharacteristic;
     private boolean readInFlight = false;
+    private final Runnable readTimeoutTask = () -> {
+        if (readInFlight) {
+            readInFlight = false;
+            log("READ 0x2A19 timeout (30 s); следующее чтение останется по расписанию.");
+            scheduleNextRead();
+        }
+    };
     private boolean connectionInProgress = false;
     private int reconnectAttempts = 0;
     private boolean receiverRegistered = false;
@@ -180,7 +187,6 @@ public final class KeepAliveService extends Service {
                     return;
                 }
 
-                reconnectAttempts = 0;
                 log("Battery Service 0x180F и READ 0x2A19 найдены. Первое чтение.");
                 readBattery();
             });
@@ -206,6 +212,7 @@ public final class KeepAliveService extends Service {
                     !BATTERY_LEVEL.equals(characteristic.getUuid())) return;
 
             readInFlight = false;
+            handler.removeCallbacks(readTimeoutTask);
             if (status == BluetoothGatt.GATT_SUCCESS && copy != null && copy.length > 0) {
                 int level = copy[0] & 0xFF;
                 if (level <= 100) {
@@ -226,6 +233,8 @@ public final class KeepAliveService extends Service {
         try {
             readInFlight = gatt.readCharacteristic(batteryCharacteristic);
             if (readInFlight) {
+                handler.removeCallbacks(readTimeoutTask);
+                handler.postDelayed(readTimeoutTask, 30_000L);
                 log("Отправлен один штатный GATT READ 0x2A19.");
             } else {
                 log("Android не принял READ 0x2A19; повторю только по расписанию.");
