@@ -6,6 +6,7 @@ APPLOG="/data/user/0/$PKG/files/keepalive.log"
 case "$1" in
   start)
     pm grant "$PKG" android.permission.BLUETOOTH_CONNECT
+    appops set "$PKG" SYSTEM_ALERT_WINDOW allow
     am start-foreground-service --user 0 -n "$PKG/.KeepAliveService"
     ;;
   stop)
