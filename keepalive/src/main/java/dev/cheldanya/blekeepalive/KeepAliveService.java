@@ -26,6 +26,7 @@ import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -480,7 +481,7 @@ public final class KeepAliveService extends Service {
             FrameLayout scrim = new FrameLayout(this);
             GradientDrawable backdrop = new GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
-                    new int[] { Color.rgb(16, 23, 32), Color.rgb(7, 11, 17), Color.rgb(13, 19, 27) });
+                    new int[] { Color.argb(232, 9, 14, 21), Color.argb(238, 6, 10, 16), Color.argb(232, 10, 16, 24) });
             scrim.setBackground(backdrop);
             scrim.setFocusable(false);
             scrim.setSystemUiVisibility(
@@ -511,9 +512,9 @@ public final class KeepAliveService extends Service {
             glass.setPadding(dp(32), dp(24), dp(32), dp(24));
             GradientDrawable glassBackground = new GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
-                    new int[] { Color.argb(62, 225, 233, 241), Color.argb(38, 160, 178, 195) });
+                    new int[] { Color.argb(226, 31, 40, 51), Color.argb(218, 24, 32, 42) });
             glassBackground.setCornerRadius(dp(30));
-            glassBackground.setStroke(dp(1), Color.argb(78, 237, 243, 248));
+            glassBackground.setStroke(dp(1), Color.argb(125, 190, 204, 218));
             glass.setBackground(glassBackground);
             if (Build.VERSION.SDK_INT >= 21) glass.setElevation(dp(18));
 
@@ -526,7 +527,7 @@ public final class KeepAliveService extends Service {
             LinearLayout header = new LinearLayout(this);
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
-            TextView eyebrow = textView("SONY  ·  BLUETOOTH", 13,
+            TextView eyebrow = textView("BLUETOOTH  ·  ПОДКЛЮЧЕНИЕ", 13,
                     Color.rgb(190, 201, 213), true);
             eyebrow.setGravity(Gravity.CENTER_VERTICAL);
             header.addView(eyebrow, new LinearLayout.LayoutParams(0,
@@ -618,7 +619,11 @@ public final class KeepAliveService extends Service {
                             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
                     PixelFormat.OPAQUE);
             params.gravity = Gravity.CENTER;
-            params.setTitle("Sony remote recovery");
+            if (Build.VERSION.SDK_INT >= 31) {
+                params.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
+                params.setBlurBehindRadius(dp(96));
+            }
+            params.setTitle("Bluetooth remote recovery");
 
             windowManager.addView(scrim, params);
             recoveryOverlay = scrim;
@@ -638,9 +643,9 @@ public final class KeepAliveService extends Service {
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(16), dp(10), dp(16), dp(10));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(42, 226, 234, 241));
+        bg.setColor(Color.argb(205, 43, 53, 65));
         bg.setCornerRadius(dp(18));
-        bg.setStroke(dp(1), Color.argb(42, 244, 247, 250));
+        bg.setStroke(dp(1), Color.argb(105, 175, 190, 205));
         card.setBackground(bg);
 
         TextView top = textView(overline, 10, Color.rgb(175, 186, 198), true);
@@ -820,176 +825,43 @@ public final class KeepAliveService extends Service {
     }
 
     private static final class RemoteIllustrationView extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Drawable remoteDrawable;
+        private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         RemoteIllustrationView(Context context) {
             super(context);
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null);
-            setContentDescription("Непрозрачный чёрный пульт Sony с выделенными цветной кнопкой Assistant и Volume минус");
-        }
-
-        private void fill(int color) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(color);
-            paint.setStrokeWidth(1);
-            paint.clearShadowLayer();
-        }
-
-        private void stroke(int color, float width) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(width);
-            paint.setColor(color);
-            paint.clearShadowLayer();
-        }
-
-        private void text(Canvas canvas, String value, float x, float y,
-                float size, int color, boolean bold) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(color);
-            paint.setTextSize(size);
-            paint.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            paint.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText(value, x, y, paint);
-        }
-
-        private void button(Canvas canvas, float x, float y, float radius,
-                String label, int labelColor) {
-            fill(Color.rgb(27, 30, 35));
-            canvas.drawCircle(x, y, radius, paint);
-            stroke(Color.rgb(65, 70, 77), 2.0f);
-            canvas.drawCircle(x, y, radius, paint);
-            text(canvas, label, x, y + 6, radius * 0.86f, labelColor, true);
-        }
-
-        private void roundedKey(Canvas canvas, RectF bounds, float radius, String label,
-                float textSize, int textColor) {
-            fill(Color.rgb(30, 33, 38));
-            canvas.drawRoundRect(bounds, radius, radius, paint);
-            stroke(Color.rgb(64, 69, 76), 1.5f);
-            canvas.drawRoundRect(bounds, radius, radius, paint);
-            if (label != null && !label.isEmpty()) {
-                text(canvas, label, bounds.centerX(), bounds.centerY() + textSize * 0.34f,
-                        textSize, textColor, true);
-            }
-        }
-
-        private void triangle(Canvas canvas, float cx, float cy, float size,
-                int color, int direction) {
-            float[] p;
-            if (direction == 0) {
-                p = new float[] {cx, cy-size, cx-size, cy+size*0.8f, cx+size, cy+size*0.8f};
-            } else if (direction == 1) {
-                p = new float[] {cx+size, cy, cx-size*0.8f, cy-size, cx-size*0.8f, cy+size};
-            } else if (direction == 2) {
-                p = new float[] {cx, cy+size, cx-size, cy-size*0.8f, cx+size, cy-size*0.8f};
-            } else {
-                p = new float[] {cx-size, cy, cx+size*0.8f, cy-size, cx+size*0.8f, cy+size};
-            }
-            android.graphics.Path path = new android.graphics.Path();
-            path.moveTo(p[0], p[1]);
-            path.lineTo(p[2], p[3]);
-            path.lineTo(p[4], p[5]);
-            path.close();
-            fill(color);
-            canvas.drawPath(path, paint);
+            remoteDrawable = context.getDrawable(R.drawable.remote_rmf_tx800p);
+            setContentDescription("Векторная схема пульта RMF-TX800P целиком: YouTube, Netflix, YouTube Music и Prime Video; выделены Assistant и Volume минус");
+            labelPaint.setColor(Color.rgb(226, 230, 235));
+            labelPaint.setTextAlign(Paint.Align.CENTER);
+            labelPaint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            labelPaint.setTextSize(10f);
         }
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float scale = Math.min(getWidth() / 300f, getHeight() / 1000f);
+            if (remoteDrawable == null) return;
+            float scale = Math.min(getWidth() / 280f, getHeight() / 1000f);
+            float left = (getWidth() - 280f * scale) / 2f;
+            float top = (getHeight() - 1000f * scale) / 2f;
             canvas.save();
-            canvas.translate((getWidth() - 300f * scale) / 2f,
-                    (getHeight() - 1000f * scale) / 2f);
+            canvas.translate(left, top);
             canvas.scale(scale, scale);
-            canvas.scale(300f / 280f, 1.0f);
+            remoteDrawable.setBounds(0, 0, 280, 1000);
+            remoteDrawable.draw(canvas);
 
-            // Matte black, fully opaque body. Transparency belongs only to the glass UI.
-            fill(Color.rgb(13, 15, 18));
-            canvas.drawRoundRect(new RectF(22, 8, 258, 992), 17, 17, paint);
-            stroke(Color.rgb(82, 88, 96), 3);
-            canvas.drawRoundRect(new RectF(22, 8, 258, 992), 17, 17, paint);
-            fill(Color.rgb(23, 26, 31));
-            canvas.drawRoundRect(new RectF(28, 14, 252, 986), 14, 14, paint);
-
-            button(canvas, 205, 64, 17, "⏻", Color.rgb(166, 177, 157));
-            button(canvas, 91, 150, 21, "TV", Color.rgb(224, 226, 229));
-            button(canvas, 146, 150, 16, "○", Color.rgb(100, 107, 116));
-            button(canvas, 202, 150, 21, "⚙", Color.rgb(222, 224, 227));
-            button(canvas, 91, 235, 21, "↪", Color.rgb(218, 222, 226));
-            button(canvas, 202, 235, 21, "123", Color.rgb(218, 222, 226));
-
-            fill(Color.rgb(28, 31, 36));
-            canvas.drawCircle(146, 375, 91, paint);
-            stroke(Color.rgb(71, 77, 85), 2.5f);
-            canvas.drawCircle(146, 375, 91, paint);
-            fill(Color.rgb(39, 43, 49));
-            canvas.drawCircle(146, 375, 69, paint);
-            stroke(Color.rgb(69, 75, 83), 1.5f);
-            canvas.drawCircle(146, 375, 69, paint);
-            triangle(canvas, 146, 322, 11, Color.rgb(177, 183, 190), 0);
-            triangle(canvas, 146, 428, 11, Color.rgb(177, 183, 190), 2);
-            triangle(canvas, 93, 375, 11, Color.rgb(177, 183, 190), 1);
-            triangle(canvas, 199, 375, 11, Color.rgb(177, 183, 190), 3);
-            fill(Color.rgb(47, 51, 58));
-            canvas.drawCircle(146, 375, 34, paint);
-            stroke(Color.rgb(84, 90, 98), 1.5f);
-            canvas.drawCircle(146, 375, 34, paint);
-            text(canvas, "✣", 146, 382, 24, Color.rgb(231, 233, 236), true);
-
-            button(canvas, 91, 548, 25, "↶", Color.rgb(227, 229, 232));
-            button(canvas, 202, 548, 25, "⌂", Color.rgb(227, 229, 232));
-
-            // Microphone icon and coloured Assistant key are separate physical controls.
-            fill(Color.rgb(224, 228, 233));
-            canvas.drawRoundRect(new RectF(140, 584, 152, 609), 6, 6, paint);
-            stroke(Color.rgb(224, 228, 233), 3);
-            canvas.drawArc(new RectF(132, 592, 160, 622), 0, 180, false, paint);
-            fill(Color.rgb(224, 228, 233));
-            canvas.drawLine(146, 622, 146, 628, paint);
-            canvas.drawLine(136, 628, 156, 628, paint);
-
-            // Opaque dark round key; the four coloured points sit on its surface.
-            fill(Color.rgb(29, 32, 37));
-            canvas.drawCircle(146, 679, 23, paint);
-            stroke(Color.rgb(70, 75, 82), 1.5f);
-            canvas.drawCircle(146, 679, 23, paint);
-            // Google Assistant's four subdued coloured points, on its own physical key.
-            fill(Color.rgb(48, 105, 171));
-            canvas.drawCircle(137, 671, 8, paint);
-            fill(Color.rgb(71, 151, 110));
-            canvas.drawCircle(155, 679, 7, paint);
-            fill(Color.rgb(184, 74, 65));
-            canvas.drawCircle(155, 663, 6, paint);
-            fill(Color.rgb(203, 158, 74));
-            canvas.drawCircle(155, 695, 6, paint);
-            stroke(Color.rgb(185, 168, 139), 3);
-            canvas.drawCircle(146, 679, 29, paint);
-
-            // Volume rocker on the left; channel rocker on the right.
-            roundedKey(canvas, new RectF(72, 716, 111, 847), 18, "", 12, Color.WHITE);
-            roundedKey(canvas, new RectF(181, 716, 220, 847), 18, "", 12, Color.WHITE);
-            text(canvas, "+", 91, 747, 30, Color.rgb(224, 227, 231), true);
-            text(canvas, "◁", 91, 785, 16, Color.rgb(170, 177, 185), true);
-            text(canvas, "−", 91, 831, 29, Color.rgb(224, 227, 231), true);
-            text(canvas, "+", 200, 747, 30, Color.rgb(224, 227, 231), true);
-            text(canvas, "CH", 200, 790, 18, Color.rgb(216, 220, 225), true);
-            text(canvas, "−", 200, 831, 29, Color.rgb(224, 227, 231), true);
-            stroke(Color.rgb(185, 168, 139), 3);
-            canvas.drawRoundRect(new RectF(68, 808, 115, 851), 13, 13, paint);
-
-            button(canvas, 146, 875, 26, "×", Color.rgb(223, 226, 230));
-            button(canvas, 91, 927, 17, "▶", Color.rgb(220, 224, 228));
-            roundedKey(canvas, new RectF(132, 911, 160, 943), 5, "Ⅱ", 17,
-                    Color.rgb(224, 227, 231));
-            roundedKey(canvas, new RectF(182, 911, 220, 943), 5, "▤", 17,
-                    Color.rgb(224, 227, 231));
-            text(canvas, "YouTube", 100, 973, 12, Color.rgb(201, 204, 209), true);
-            text(canvas, "NETFLIX", 185, 973, 12, Color.rgb(178, 91, 82), true);
-
+            // The real remote has two dedicated shortcut rows at its lower end.
+            // Neutral text labels preserve the button layout without copying brand artwork.
+            canvas.drawText("YouTube", 103, 889, labelPaint);
+            labelPaint.setColor(Color.rgb(210, 105, 96));
+            canvas.drawText("NETFLIX", 180, 889, labelPaint);
+            labelPaint.setColor(Color.rgb(226, 230, 235));
+            labelPaint.setTextSize(8.5f);
+            canvas.drawText("YouTube Music", 105, 931, labelPaint);
+            canvas.drawText("prime video", 181, 931, labelPaint);
             canvas.restore();
         }
     }
-
 
 
 }
