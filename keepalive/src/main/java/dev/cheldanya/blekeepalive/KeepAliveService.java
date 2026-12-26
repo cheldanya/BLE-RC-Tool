@@ -53,12 +53,17 @@ public final class KeepAliveService extends Service {
     private final Runnable readTimeoutTask = () -> {
         if (readInFlight) {
             readInFlight = false;
-            log("READ 0x2A19 timeout (30 s); следующее чтение останется по расписанию.");
-            scheduleNextRead();
+            log("READ 0x2A19 timeout (30 s); закрываю зависший GATT-клиент и использую ограниченную процедуру восстановления.");
+            retryOnce("Battery Level read timeout");
         }
     };
     private boolean connectionInProgress = false;
     private int reconnectAttempts = 0;
+    private final Runnable phaseTimeoutTask = () -> {
+        if (gatt != null && batteryCharacteristic == null) {
+            retryOnce("GATT connection/service discovery timeout (30 s)");
+        }
+    };
     private boolean receiverRegistered = false;
 
     private final Runnable pollTask = this::readBattery;
@@ -132,6 +137,9 @@ public final class KeepAliveService extends Service {
             if (gatt == null) {
                 connectionInProgress = false;
                 retryOnce("connectGatt вернул null");
+            } else {
+                handler.removeCallbacks(phaseTimeoutTask);
+                handler.postDelayed(phaseTimeoutTask, 30_000L);
             }
         } catch (SecurityException e) {
             connectionInProgress = false;
@@ -149,10 +157,12 @@ public final class KeepAliveService extends Service {
             handler.post(() -> {
                 if (source != gatt) return;
                 connectionInProgress = false;
+                handler.removeCallbacks(phaseTimeoutTask);
 
                 if (status == BluetoothGatt.GATT_SUCCESS &&
                         newState == BluetoothProfile.STATE_CONNECTED) {
                     log("GATT подключён. Запрашиваю список сервисов; HID-службу не читаю.");
+                    handler.postDelayed(phaseTimeoutTask, 20_000L);
                     boolean started;
                     try {
                         started = source.discoverServices();
@@ -171,6 +181,7 @@ public final class KeepAliveService extends Service {
         @Override public void onServicesDiscovered(BluetoothGatt source, int status) {
             handler.post(() -> {
                 if (source != gatt) return;
+                handler.removeCallbacks(phaseTimeoutTask);
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     retryOnce("ошибка обнаружения GATT-сервисов, status=" + status);
                     return;
@@ -256,6 +267,8 @@ public final class KeepAliveService extends Service {
 
     private void retryOnce(String reason) {
         log(reason + ".");
+        handler.removeCallbacks(phaseTimeoutTask);
+        handler.removeCallbacks(readTimeoutTask);
         handler.removeCallbacks(pollTask);
         batteryCharacteristic = null;
         readInFlight = false;
@@ -273,6 +286,7 @@ public final class KeepAliveService extends Service {
     }
 
     private void closeGattClientOnly() {
+        handler.removeCallbacks(phaseTimeoutTask);
         handler.removeCallbacks(readTimeoutTask);
         readInFlight = false;
         BluetoothGatt old = gatt;
