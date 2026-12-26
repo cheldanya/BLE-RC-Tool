@@ -24,8 +24,8 @@
         android:pathData="M67,112a20,20 0,1 0,40 0a20,20 0,1 0,-40 0 M119,112a15,15 0,1 0,30 0a15,15 0,1 0,-30 0 M173,112a20,20 0,1 0,40 0a20,20 0,1 0,-40 0"/>
     <path android:fillColor="#E1E4E8" android:pathData="M77,105 L97,105 L97,109 L77,109 Z"/>
     <path android:fillColor="#E1E4E8" android:pathData="M78,112 L96,112 L96,116 L78,116 Z"/>
-    <path android:fillColor="#AAB2BC" android:pathData="M187,100 L191,100 L191,105 L196,105 L196,109 L191,109 L191,114 L187,114 L187,109 L182,109 L182,105 L187,105 Z"/>
-    <path android:fillColor="#AAB2BC" android:pathData="M188,91 L192,91 L192,96 L188,96 Z"/>
+    <path android:fillColor="#AAB2BC" android:pathData="M188,92 L198,92 L199,97 L203,99 L207,97 L212,105 L209,109 L209,114 L212,118 L207,126 L202,124 L198,126 L197,131 L188,131 L187,126 L183,124 L178,126 L173,118 L177,114 L177,109 L173,105 L178,97 L183,99 L187,97 Z"/>
+    <path android:fillColor="#252A31" android:pathData="M186,104a6,6 0,1 0,12 0a6,6 0,1 0,-12 0"/>
 
     <path android:fillColor="#252A31" android:strokeColor="#454D57" android:strokeWidth="2"
         android:pathData="M67,190a20,20 0,1 0,40 0a20,20 0,1 0,-40 0 M173,190a20,20 0,1 0,40 0a20,20 0,1 0,-40 0"/>
@@ -69,7 +69,8 @@
     <path android:fillColor="#E2E6EB" android:pathData="M84,608 L93,608 L93,626 L84,626 Z M79,617 L98,617 L98,624 L79,624 Z M184,608 L193,608 L193,626 L184,626 Z M179,617 L198,617 L198,624 L179,624 Z"/>
     <path android:fillColor="#D7DDE4" android:pathData="M80,645 L97,645 L97,650 L80,650 Z M178,642 L205,642 L205,648 L178,648 Z M183,652 L200,652 L200,657 L183,657 Z"/>
     <path android:fillColor="#D7DDE4" android:pathData="M80,701 L97,701 L97,706 L80,706 Z M178,701 L195,701 L195,706 L178,706 Z"/>
-    <path android:fillColor="#B6BEC8" android:pathData="M84,665 L94,665 L94,672 L84,672 Z"/>
+    <path android:fillColor="#B6BEC8" android:pathData="M79,665 L86,665 L96,658 L96,680 L86,673 L79,673 Z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#B6BEC8" android:strokeWidth="1.5" android:pathData="M99,664 Q106,669 99,674"/>
     <path android:fillColor="#D7DDE4" android:pathData="M82,722 L96,722 L96,727 L82,727 Z M181,722 L195,722 L195,727 L181,727 Z"/>
 
     <!-- Target key outlines -->
