@@ -617,7 +617,7 @@ public final class KeepAliveService extends Service {
                             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS |
                             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
                             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                    PixelFormat.OPAQUE);
+                    PixelFormat.TRANSLUCENT);
             params.gravity = Gravity.CENTER;
             if (Build.VERSION.SDK_INT >= 31) {
                 params.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
