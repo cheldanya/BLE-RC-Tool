@@ -1,5 +1,6 @@
 package dev.cheldanya.blekeepalive;
 
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -18,6 +19,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.content.SharedPreferences;
 import android.hardware.input.InputManager;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -31,10 +33,12 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -61,6 +65,15 @@ public final class KeepAliveService extends Service {
             "dev.cheldanya.blekeepalive.SHOW_RECOVERY";
     private static final String ACTION_RETRY =
             "dev.cheldanya.blekeepalive.RETRY";
+    public static final String ACTION_INTERVAL_DUE =
+            "dev.cheldanya.blekeepalive.INTERVAL_DUE";
+
+    private static final String TIMER_PREFS = "keepalive_timer";
+    private static final String PREF_DUE_ELAPSED = "next_due_elapsed";
+    private static final String PREF_BOOT_COUNT = "boot_count";
+    private static final String PREF_FAILURE_PENDING = "gatt_failure_pending";
+    private static final String PREF_FAILURE_DISMISSED = "gatt_failure_dismissed";
+    private static final int INTERVAL_ALARM_REQUEST = 18030;
 
     // Previously confirmed paired Sony remote. No BLE scan is performed.
     private static final String REMOTE_MAC = "08:34:35:EB:AA:65";
@@ -75,6 +88,13 @@ public final class KeepAliveService extends Service {
     private static final long POLL_INTERVAL_MS = 30L * 60L * 1000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private AlarmManager alarmManager;
+    private SharedPreferences timerPrefs;
+    private long nextIntervalDeadlineElapsed = 0L;
+    private int lastGattErrorStatus = -1;
+    private String lastGattErrorReason = "GATT-соединение ещё не установлено";
+    private View failureOverlay;
+    private boolean failureOverlayVisible = false;
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic batteryCharacteristic;
     private WindowManager windowManager;
@@ -134,12 +154,18 @@ public final class KeepAliveService extends Service {
             finishGattSession("GATT connection/service discovery timeout");
         }
     };
-    private final Runnable pollTask = this::readBattery;
+    private final Runnable pollTask = this::handleIntervalDue;
     private final Runnable initialConnectTask = this::connectToRemote;
 
     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             String action = intent == null ? null : intent.getAction();
+
+            if (Intent.ACTION_SCREEN_ON.equals(action) ||
+                    Intent.ACTION_USER_PRESENT.equals(action)) {
+                handler.post(() -> handleIntervalDue("screen wake"));
+                return;
+            }
 
             if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
                 int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
@@ -153,11 +179,13 @@ public final class KeepAliveService extends Service {
                     handler.postDelayed(initialConnectTask, 1500L);
                 } else if (state == BluetoothAdapter.STATE_TURNING_OFF ||
                         state == BluetoothAdapter.STATE_OFF) {
-                    handler.removeCallbacks(pollTask);
                     handler.removeCallbacks(initialConnectTask);
                     batteryCharacteristic = null;
+                    lastGattErrorStatus = -1;
+                    lastGattErrorReason = "Bluetooth выключен во время мониторинга";
+                    timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
                     closeGattClientOnly();
-                    log("Bluetooth выключается/выключен; GATT-клиент закрыт без raw HCI-команд.");
+                    log("Bluetooth выключается/выключен; GATT-клиент закрыт. 30-минутный срок не сбрасываю.");
                     scheduleHidStateCheck("Bluetooth STATE_OFF", 500L);
                 }
                 return;
@@ -189,10 +217,14 @@ public final class KeepAliveService extends Service {
         super.onCreate();
         createNotificationChannels();
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        alarmManager = (AlarmManager) getSystemService(ALARM_SERVICE);
+        timerPrefs = getSharedPreferences(TIMER_PREFS, MODE_PRIVATE);
 
         IntentFilter filter = new IntentFilter();
         filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
         filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
         if (Build.VERSION.SDK_INT >= 33) {
             // These Bluetooth actions are protected system broadcasts; accept them from the Bluetooth system process.
             registerReceiver(systemReceiver, filter, Context.RECEIVER_EXPORTED);
@@ -214,7 +246,8 @@ public final class KeepAliveService extends Service {
             log("InputManager недоступен; HID-подключение будет проверяться при старте.");
         }
 
-        log("Сервис запущен. Экран восстановления управляется HID-состоянием, GATT-монитор отдельно.");
+        log("Сервис запущен. HID-контроль независим; таймер GATT использует elapsedRealtime с учётом сна.");
+        log("Следующая контрольная точка: " + POLL_INTERVAL_MS / 60000L + " минут от запуска/последнего READ.");
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -233,7 +266,10 @@ public final class KeepAliveService extends Service {
         }
 
         String action = intent == null ? null : intent.getAction();
-        if (ACTION_SHOW_RECOVERY.equals(action)) {
+        ensureIntervalDeadline();
+        if (ACTION_INTERVAL_DUE.equals(action)) {
+            handleIntervalDue("AlarmManager (ELAPSED_REALTIME)");
+        } else if (ACTION_SHOW_RECOVERY.equals(action)) {
             scheduleHidStateCheck("notification action", 0L);
         } else if (ACTION_RETRY.equals(action)) {
             retryFromUserAction();
@@ -311,7 +347,7 @@ public final class KeepAliveService extends Service {
                     }
                     if (!started) finishGattSession("discoverServices не запустился");
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    finishGattSession("GATT отключён, status=" + status);
+                    finishGattSession("GATT отключён, status=" + status, status);
                 }
             });
         }
@@ -321,7 +357,7 @@ public final class KeepAliveService extends Service {
                 if (source != gatt) return;
                 handler.removeCallbacks(phaseTimeoutTask);
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    finishGattSession("ошибка обнаружения GATT-сервисов, status=" + status);
+                    finishGattSession("ошибка обнаружения GATT-сервисов, status=" + status, status);
                     return;
                 }
 
@@ -368,12 +404,21 @@ public final class KeepAliveService extends Service {
                     log("READ 0x2A19 успешно: " + level + "% (hex=" +
                             String.format(Locale.US, "%02X", level) +
                             ", bytes=" + copy.length + ").");
+                    lastGattErrorStatus = -1;
+                    lastGattErrorReason = "";
+                    timerPrefs.edit()
+                            .putBoolean(PREF_FAILURE_PENDING, false)
+                            .putBoolean(PREF_FAILURE_DISMISSED, false)
+                            .apply();
                 } else {
                     log("READ 0x2A19 вернул нестандартное значение: " + level + ".");
                 }
             } else {
-                log("READ 0x2A19 завершился ошибкой, GATT status=" + status +
-                        "; соединение не сбрасываю, следующий опрос по расписанию.");
+                lastGattErrorStatus = status;
+                lastGattErrorReason = "READ 0x2A19 завершился ошибкой";
+                timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
+                log("READ 0x2A19 завершился ошибкой, GATT status=" + status + ".");
+                showGattFailureOverlay();
             }
             scheduleNextRead();
         });
@@ -388,32 +433,274 @@ public final class KeepAliveService extends Service {
                 handler.postDelayed(readTimeoutTask, 30_000L);
                 log("Отправлен штатный GATT READ 0x2A19; следующий опрос через 30 минут после ответа.");
             } else {
-                log("Android не принял READ 0x2A19; повторю только по расписанию.");
+                lastGattErrorStatus = -1;
+                lastGattErrorReason = "Android не принял READ 0x2A19";
+                timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
+                log("Android не принял READ 0x2A19.");
+                showGattFailureOverlay();
                 scheduleNextRead();
             }
         } catch (SecurityException e) {
             readInFlight = false;
-            log("READ запрещён системой: " + e);
+            lastGattErrorStatus = -1;
+            lastGattErrorReason = "READ запрещён системой: " + e.getClass().getSimpleName();
+            timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
+            log(lastGattErrorReason);
+            showGattFailureOverlay();
             scheduleNextRead();
         }
     }
 
     private void scheduleNextRead() {
-        handler.removeCallbacks(pollTask);
-        if (gatt != null && batteryCharacteristic != null) {
-            handler.postDelayed(pollTask, POLL_INTERVAL_MS);
+        scheduleIntervalDeadline(SystemClock.elapsedRealtime() + POLL_INTERVAL_MS,
+                "после завершения READ 0x2A19");
+    }
+
+    private int currentBootCount() {
+        try {
+            return Settings.Global.getInt(getContentResolver(), "boot_count", -1);
+        } catch (Exception e) {
+            log("Не удалось прочитать boot_count: " + e.getClass().getSimpleName());
+            return -1;
         }
     }
 
+    private void ensureIntervalDeadline() {
+        if (timerPrefs == null) return;
+        long now = SystemClock.elapsedRealtime();
+        long savedDue = timerPrefs.getLong(PREF_DUE_ELAPSED, 0L);
+        int bootCount = currentBootCount();
+        int savedBoot = timerPrefs.getInt(PREF_BOOT_COUNT, -1);
+        boolean rebooted = bootCount >= 0 && savedBoot >= 0 && bootCount != savedBoot;
+
+        if (savedDue <= 0L || rebooted) {
+            if (timerPrefs.getBoolean(PREF_FAILURE_PENDING, false) && rebooted) {
+                timerPrefs.edit()
+                        .putBoolean(PREF_FAILURE_PENDING, false)
+                        .putBoolean(PREF_FAILURE_DISMISSED, false)
+                        .apply();
+            }
+            scheduleIntervalDeadline(now + POLL_INTERVAL_MS, rebooted
+                    ? "после перезагрузки Android" : "первый запуск сервиса");
+            return;
+        }
+
+        nextIntervalDeadlineElapsed = savedDue;
+        if (bootCount >= 0) timerPrefs.edit().putInt(PREF_BOOT_COUNT, bootCount).apply();
+
+        if (savedDue <= now) {
+            log("Восстановленный срок GATT уже наступил после сна/перезапуска процесса.");
+            handler.removeCallbacks(pollTask);
+            handler.post(pollTask);
+        } else {
+            armIntervalDeadline(savedDue);
+            log("Восстановлен остаток таймера GATT: " +
+                    Math.max(0L, (savedDue - now) / 1000L) + " секунд.");
+        }
+    }
+
+    private PendingIntent intervalAlarmPendingIntent() {
+        Intent alarmIntent = new Intent(this, IntervalAlarmReceiver.class);
+        alarmIntent.setAction(ACTION_INTERVAL_DUE);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getBroadcast(this, INTERVAL_ALARM_REQUEST, alarmIntent, flags);
+    }
+
+    private void scheduleIntervalDeadline(long dueElapsed, String reason) {
+        nextIntervalDeadlineElapsed = dueElapsed;
+        int bootCount = currentBootCount();
+        SharedPreferences.Editor editor = timerPrefs.edit()
+                .putLong(PREF_DUE_ELAPSED, dueElapsed);
+        if (bootCount >= 0) editor.putInt(PREF_BOOT_COUNT, bootCount);
+        editor.apply();
+
+        handler.removeCallbacks(pollTask);
+        armIntervalDeadline(dueElapsed);
+        log("Таймер GATT назначен на +" +
+                Math.max(0L, (dueElapsed - SystemClock.elapsedRealtime()) / 60000L) +
+                " мин (" + reason + ", elapsedRealtime=" + dueElapsed + ").");
+    }
+
+    private void armIntervalDeadline(long dueElapsed) {
+        long delay = Math.max(0L, dueElapsed - SystemClock.elapsedRealtime());
+        handler.removeCallbacks(pollTask);
+        handler.postDelayed(pollTask, delay);
+
+        if (alarmManager != null) {
+            try {
+                // Non-wakeup alarm: counts deep sleep, but never wakes the TV.
+                alarmManager.set(AlarmManager.ELAPSED_REALTIME, dueElapsed,
+                        intervalAlarmPendingIntent());
+            } catch (Exception e) {
+                log("Не удалось назначить non-wakeup AlarmManager: " + e);
+            }
+        }
+    }
+
+    private void handleIntervalDue(String source) {
+        long now = SystemClock.elapsedRealtime();
+        long due = timerPrefs == null ? 0L :
+                timerPrefs.getLong(PREF_DUE_ELAPSED, nextIntervalDeadlineElapsed);
+
+        if (due <= 0L) {
+            ensureIntervalDeadline();
+            return;
+        }
+        if (now < due) {
+            armIntervalDeadline(due);
+            return;
+        }
+
+        log("Наступил 30-минутный контроль GATT (источник: " + source +
+                ", просрочка=" + (now - due) / 1000L + " сек).");
+
+        if (gatt != null && batteryCharacteristic != null) {
+            log("GATT-клиент жив; запускаю READ 0x2A19 по сроку таймера.");
+            readBattery();
+            return;
+        }
+
+        timerPrefs.edit().putLong(PREF_DUE_ELAPSED, 0L).apply();
+        nextIntervalDeadlineElapsed = 0L;
+        if (timerPrefs.getBoolean(PREF_FAILURE_PENDING, false)) {
+            log("К контрольному сроку GATT уже отсутствует. Показываю диагностическое окно.");
+            showGattFailureOverlay();
+        } else {
+            lastGattErrorStatus = -1;
+            lastGattErrorReason = "К контрольному сроку GATT-соединение не установлено";
+            timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
+            log(lastGattErrorReason);
+            showGattFailureOverlay();
+        }
+    }
+
+    private void showGattFailureOverlay() {
+        if (failureOverlayVisible || timerPrefs.getBoolean(PREF_FAILURE_DISMISSED, false)) return;
+        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
+            log("Не могу показать окно GATT-ошибки: отсутствует SYSTEM_ALERT_WINDOW.");
+            return;
+        }
+
+        try {
+            FrameLayout root = new FrameLayout(this);
+            root.setBackgroundColor(Color.rgb(8, 12, 19));
+            root.setFocusable(true);
+            root.setFocusableInTouchMode(true);
+
+            LinearLayout panel = new LinearLayout(this);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setGravity(Gravity.CENTER);
+            panel.setPadding(dp(42), dp(34), dp(42), dp(34));
+            GradientDrawable panelBg = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    new int[] { Color.rgb(32, 43, 57), Color.rgb(18, 26, 37) });
+            panelBg.setCornerRadius(dp(26));
+            panelBg.setStroke(dp(1), Color.rgb(94, 111, 130));
+            panel.setBackground(panelBg);
+
+            FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
+                    dp(760), WindowManager.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+            root.addView(panel, panelParams);
+
+            TextView eyebrow = textView("BLUETOOTH  ·  ДИАГНОСТИКА", 14,
+                    Color.rgb(190, 201, 213), true);
+            panel.addView(eyebrow, wrapCenter());
+
+            TextView title = textView("Не удалось удержать BLE-соединение", 29,
+                    Color.WHITE, true);
+            LinearLayout.LayoutParams titleParams = wrapCenter();
+            titleParams.topMargin = dp(20);
+            panel.addView(title, titleParams);
+
+            TextView description = textView(
+                    "Дополнительное GATT-соединение с пультом потеряно или не установлено. " +
+                    "Сам пульт при этом может продолжать работать через Android HID.",
+                    18, Color.rgb(219, 225, 233), false);
+            description.setLineSpacing(dp(4), 1.0f);
+            LinearLayout.LayoutParams descriptionParams = wrapCenter();
+            descriptionParams.topMargin = dp(18);
+            panel.addView(description, descriptionParams);
+
+            String code = lastGattErrorStatus >= 0
+                    ? String.format(Locale.US, "GATT status: %d (0x%02X)",
+                            lastGattErrorStatus, lastGattErrorStatus)
+                    : "Код: APP_TIMEOUT / GATT недоступен";
+            TextView codeView = textView(code, 20, Color.rgb(230, 205, 157), true);
+            LinearLayout.LayoutParams codeParams = wrapCenter();
+            codeParams.topMargin = dp(24);
+            panel.addView(codeView, codeParams);
+
+            TextView reasonView = textView(lastGattErrorReason, 15,
+                    Color.rgb(184, 197, 211), false);
+            LinearLayout.LayoutParams reasonParams = wrapCenter();
+            reasonParams.topMargin = dp(8);
+            panel.addView(reasonView, reasonParams);
+
+            TextView closeHint = textView("Нажмите BACK на пульте, чтобы закрыть это сообщение.",
+                    16, Color.WHITE, true);
+            LinearLayout.LayoutParams hintParams = wrapCenter();
+            hintParams.topMargin = dp(28);
+            panel.addView(closeHint, hintParams);
+
+            root.setOnKeyListener((view, keyCode, event) -> {
+                if (keyCode == KeyEvent.KEYCODE_BACK &&
+                        event.getAction() == KeyEvent.ACTION_UP) {
+                    timerPrefs.edit().putBoolean(PREF_FAILURE_DISMISSED, true).apply();
+                    hideGattFailureOverlay();
+                    log("Пользователь закрыл окно GATT-ошибки кнопкой BACK.");
+                    return true;
+                }
+                return false;
+            });
+
+            WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.OPAQUE);
+            params.gravity = Gravity.CENTER;
+            params.setTitle("BLE connection diagnostic");
+
+            windowManager.addView(root, params);
+            failureOverlay = root;
+            failureOverlayVisible = true;
+            root.requestFocus();
+            log("Показано постоянное окно GATT-ошибки; закрытие только кнопкой BACK.");
+        } catch (Exception e) {
+            log("Не удалось создать окно GATT-ошибки: " + e);
+        }
+    }
+
+    private void hideGattFailureOverlay() {
+        if (failureOverlay != null && windowManager != null) {
+            try {
+                windowManager.removeViewImmediate(failureOverlay);
+            } catch (Exception e) {
+                log("Ошибка закрытия окна GATT-ошибки: " + e);
+            }
+        }
+        failureOverlay = null;
+        failureOverlayVisible = false;
+    }
+
     private void finishGattSession(String reason) {
+        finishGattSession(reason, -1);
+    }
+
+    private void finishGattSession(String reason, int status) {
+        lastGattErrorStatus = status;
+        lastGattErrorReason = reason;
+        timerPrefs.edit().putBoolean(PREF_FAILURE_PENDING, true).apply();
         log(reason + ".");
         handler.removeCallbacks(phaseTimeoutTask);
         handler.removeCallbacks(readTimeoutTask);
-        handler.removeCallbacks(pollTask);
         batteryCharacteristic = null;
         readInFlight = false;
         closeGattClientOnly();
-        log("GATT-монитор остановлен. Автоматических повторов в этом запуске не будет; HID-контроль продолжает работать.");
+        log("GATT-монитор остановлен. Автоматических переподключений нет; контрольный срок 30 минут сохранён.");
     }
 
     private void retryFromUserAction() {
@@ -802,6 +1089,10 @@ public final class KeepAliveService extends Service {
 
     @Override public void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        if (alarmManager != null) {
+            try { alarmManager.cancel(intervalAlarmPendingIntent()); }
+            catch (Exception ignored) {}
+        }
         if (inputListenerRegistered && inputManager != null) {
             try {
                 inputManager.unregisterInputDeviceListener(inputDeviceListener);
@@ -813,6 +1104,7 @@ public final class KeepAliveService extends Service {
             receiverRegistered = false;
         }
         hideRecoveryOverlay();
+        hideGattFailureOverlay();
         batteryCharacteristic = null;
         closeGattClientOnly();
         stopForeground(STOP_FOREGROUND_REMOVE);
