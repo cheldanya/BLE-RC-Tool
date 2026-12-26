@@ -150,7 +150,8 @@ public final class KeepAliveService extends Service {
         filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
         filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(systemReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            // These Bluetooth actions are protected system broadcasts; accept them from the Bluetooth system process.
+            registerReceiver(systemReceiver, filter, Context.RECEIVER_EXPORTED);
         } else {
             registerReceiver(systemReceiver, filter);
         }
@@ -587,7 +588,7 @@ public final class KeepAliveService extends Service {
         intent.setAction(action);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-        return PendingIntent.getService(this, requestCode, intent, flags);
+        return PendingIntent.getForegroundService(this, requestCode, intent, flags);
     }
 
     private Notification buildNotification(boolean recovery) {
