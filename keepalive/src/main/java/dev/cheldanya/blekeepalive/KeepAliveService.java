@@ -18,6 +18,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.hardware.input.InputManager;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -32,6 +33,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -61,6 +63,9 @@ public final class KeepAliveService extends Service {
 
     // Previously confirmed paired Sony remote. No BLE scan is performed.
     private static final String REMOTE_MAC = "08:34:35:EB:AA:65";
+    private static final int REMOTE_VENDOR_ID = 0x054c;
+    private static final int REMOTE_PRODUCT_ID = 0x0c99;
+    private static final long HID_DISCONNECT_GRACE_MS = 2500L;
     private static final UUID BATTERY_SERVICE =
             UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb");
     private static final UUID BATTERY_LEVEL =
@@ -73,8 +78,44 @@ public final class KeepAliveService extends Service {
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic batteryCharacteristic;
     private WindowManager windowManager;
+    private InputManager inputManager;
     private View recoveryOverlay;
+    private boolean inputListenerRegistered = false;
     private boolean recoveryVisible = false;
+    private String pendingHidCheckReason = "startup";
+
+    private final Runnable hidStateCheckTask = () -> {
+        boolean connected = isRemoteInputConnected();
+        if (connected) {
+            if (recoveryVisible) {
+                log("HID-пульт появился в Android InputManager; закрываю экран восстановления.");
+            } else {
+                log("HID-пульт подключён (VID:PID 054c:0c99).");
+            }
+            recoveryRequired = false;
+            hideRecoveryOverlay();
+            updateNotification(false);
+        } else {
+            recoveryRequired = true;
+            showRecoveryOverlay("Пульт не подключён как HID-устройство (" +
+                    pendingHidCheckReason + ").");
+        }
+    };
+
+    private final InputManager.InputDeviceListener inputDeviceListener =
+            new InputManager.InputDeviceListener() {
+                @Override public void onInputDeviceAdded(int deviceId) {
+                    scheduleHidStateCheck("InputManager: device added", 700L);
+                }
+
+                @Override public void onInputDeviceRemoved(int deviceId) {
+                    scheduleHidStateCheck("InputManager: device removed", HID_DISCONNECT_GRACE_MS);
+                }
+
+                @Override public void onInputDeviceChanged(int deviceId) {
+                    scheduleHidStateCheck("InputManager: device changed", 700L);
+                }
+            };
     private boolean recoveryRequired = false;
     private boolean readInFlight = false;
     private boolean connectionInProgress = false;
@@ -102,8 +143,11 @@ public final class KeepAliveService extends Service {
 
             if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
                 int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
+                if (state == BluetoothAdapter.STATE_ON) {
+                    scheduleHidStateCheck("Bluetooth STATE_ON", 1000L);
+                }
                 if (state == BluetoothAdapter.STATE_ON && gatt == null &&
-                        !connectionInProgress && !recoveryRequired && reconnectAttempts == 0) {
+                        !connectionInProgress && reconnectAttempts == 0) {
                     log("Bluetooth снова включён; одна штатная попытка через Android API.");
                     handler.removeCallbacks(retryTask);
                     handler.postDelayed(retryTask, 1500L);
@@ -115,6 +159,7 @@ public final class KeepAliveService extends Service {
                     closeGattClientOnly();
                     if (!recoveryRequired) reconnectAttempts = 0;
                     log("Bluetooth выключается/выключен; GATT-клиент закрыт без raw HCI-команд.");
+                    scheduleHidStateCheck("Bluetooth STATE_OFF", 500L);
                 }
                 return;
             }
@@ -126,10 +171,9 @@ public final class KeepAliveService extends Service {
                     if (!REMOTE_MAC.equalsIgnoreCase(device.getAddress())) return;
                     int state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE,
                             BluetoothAdapter.ERROR);
+                    scheduleHidStateCheck("bond state changed", 1000L);
                     if (state == BluetoothDevice.BOND_BONDED) {
-                        log("Пульт снова сопряжён пользователем; запускаю одну попытку соединения.");
-                        hideRecoveryOverlay();
-                        recoveryRequired = false;
+                        log("Пульт снова сопряжён пользователем; запускаю одну попытку GATT-соединения.");
                         reconnectAttempts = 0;
                         handler.removeCallbacks(retryTask);
                         handler.postDelayed(retryTask, 1500L);
@@ -156,7 +200,21 @@ public final class KeepAliveService extends Service {
             registerReceiver(systemReceiver, filter);
         }
         receiverRegistered = true;
-        log("Сервис запущен. Без BLE scan; только GATT READ 0x2A19 раз в 30 минут.");
+
+        inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        if (inputManager != null) {
+            try {
+                inputManager.registerInputDeviceListener(inputDeviceListener, handler);
+                inputListenerRegistered = true;
+                log("Подписался на Android InputManager для HID-пульта VID:PID 054c:0c99.");
+            } catch (Exception e) {
+                log("Не удалось подписаться на InputManager: " + e);
+            }
+        } else {
+            log("InputManager недоступен; HID-подключение будет проверяться при старте.");
+        }
+
+        log("Сервис запущен. Экран восстановления управляется HID-состоянием, GATT-монитор отдельно.");
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -176,17 +234,21 @@ public final class KeepAliveService extends Service {
 
         String action = intent == null ? null : intent.getAction();
         if (ACTION_SHOW_RECOVERY.equals(action)) {
-            showRecoveryOverlay("Экран восстановления открыт пользователем.");
+            scheduleHidStateCheck("notification action", 0L);
         } else if (ACTION_RETRY.equals(action)) {
             retryFromUserAction();
-        } else if (gatt == null && !connectionInProgress && !recoveryRequired) {
+        } else if (gatt == null && !connectionInProgress) {
             connectToRemote();
         }
+
+        // Magisk service.sh starts this service in late_start after boot_completed.
+        // Check real HID presence immediately; do not wait for GATT timeouts/retries.
+        scheduleHidStateCheck("service startup", 900L);
         return START_STICKY;
     }
 
     private void connectToRemote() {
-        if (gatt != null || connectionInProgress || recoveryRequired) return;
+        if (gatt != null || connectionInProgress) return;
 
         try {
             BluetoothManager manager = getSystemService(BluetoothManager.class);
@@ -199,9 +261,7 @@ public final class KeepAliveService extends Service {
             BluetoothDevice remote = adapter.getRemoteDevice(REMOTE_MAC);
             if (remote.getBondState() != BluetoothDevice.BOND_BONDED) {
                 reconnectAttempts = 1;
-                recoveryRequired = true;
-                log("Пульт сейчас не сопряжён с телевизором. Не удаляю и не создаю bond автоматически.");
-                showRecoveryOverlay("Пульт не найден среди сопряжённых устройств.");
+                log("Пульт сейчас не сопряжён с телевизором. Не удаляю и не создаю bond автоматически; экран определяется по HID-состоянию.");
                 return;
             }
 
@@ -219,13 +279,11 @@ public final class KeepAliveService extends Service {
         } catch (SecurityException e) {
             connectionInProgress = false;
             log("BLUETOOTH_CONNECT не выдан: " + e);
-            recoveryRequired = true;
-            showRecoveryOverlay("Android не разрешил подключение к пульту.");
+            log("GATT-монитор не получил доступ; состояние экрана определяется отдельно по HID.");
         } catch (IllegalArgumentException e) {
             connectionInProgress = false;
             log("Некорректный адрес сопряжённого устройства: " + e);
-            recoveryRequired = true;
-            showRecoveryOverlay("Не удалось найти сохранённое устройство пульта.");
+            log("GATT-монитор не нашёл устройство; состояние экрана определяется отдельно по HID.");
         }
     }
 
@@ -276,10 +334,7 @@ public final class KeepAliveService extends Service {
                 }
 
                 reconnectAttempts = 0;
-                recoveryRequired = false;
-                hideRecoveryOverlay();
-                updateNotification(false);
-                log("Battery Service 0x180F и READ 0x2A19 найдены. Первое чтение.");
+                log("Battery Service 0x180F и READ 0x2A19 найдены. Первое чтение; HID-экран не меняю.");
                 readBattery();
             });
         }
@@ -362,9 +417,7 @@ public final class KeepAliveService extends Service {
             handler.removeCallbacks(retryTask);
             handler.postDelayed(retryTask, RETRY_DELAY_MS);
         } else {
-            recoveryRequired = true;
-            log("Автоматические попытки исчерпаны. Показываю экран восстановления; bond и Bluetooth не трогаю.");
-            showRecoveryOverlay(reason);
+            log("Автоматические GATT-попытки исчерпаны. HID-экран не зависит от GATT; bond и Bluetooth не трогаю.");
         }
     }
 
@@ -372,8 +425,6 @@ public final class KeepAliveService extends Service {
         log("Пользователь запросил повторное подключение.");
         handler.removeCallbacks(retryTask);
         reconnectAttempts = 0;
-        recoveryRequired = false;
-        hideRecoveryOverlay();
         connectToRemote();
     }
 
@@ -394,10 +445,35 @@ public final class KeepAliveService extends Service {
         }
     }
 
+    private void scheduleHidStateCheck(String reason, long delayMs) {
+        pendingHidCheckReason = reason;
+        handler.removeCallbacks(hidStateCheckTask);
+        handler.postDelayed(hidStateCheckTask, Math.max(0L, delayMs));
+    }
+
+    private boolean isRemoteInputConnected() {
+        if (inputManager == null) return false;
+        try {
+            for (int deviceId : inputManager.getInputDeviceIds()) {
+                InputDevice device = inputManager.getInputDevice(deviceId);
+                if (device != null &&
+                        device.getVendorId() == REMOTE_VENDOR_ID &&
+                        device.getProductId() == REMOTE_PRODUCT_ID) {
+                    return true;
+                }
+            }
+        } catch (SecurityException e) {
+            log("Не удалось прочитать список HID-устройств: " + e);
+        } catch (Exception e) {
+            log("Ошибка проверки HID-подключения: " + e);
+        }
+        return false;
+    }
+
     private void showRecoveryOverlay(String reason) {
         recoveryRequired = true;
         updateNotification(true);
-        log("Экран восстановления: " + reason);
+        log("Полноэкранный экран подключения: " + reason);
 
         if (recoveryOverlay != null) return;
         if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
@@ -407,121 +483,110 @@ public final class KeepAliveService extends Service {
 
         try {
             FrameLayout scrim = new FrameLayout(this);
-            scrim.setBackgroundColor(Color.argb(224, 5, 9, 16));
-            scrim.setFocusable(true);
-            scrim.setFocusableInTouchMode(true);
+            scrim.setBackgroundColor(Color.rgb(5, 9, 16));
+            scrim.setFocusable(false);
 
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setGravity(Gravity.CENTER_HORIZONTAL);
-            card.setPadding(dp(26), dp(20), dp(26), dp(22));
-            GradientDrawable cardBackground = new GradientDrawable();
-            cardBackground.setColor(Color.rgb(22, 31, 46));
-            cardBackground.setCornerRadius(dp(22));
-            cardBackground.setStroke(dp(1), Color.rgb(62, 87, 105));
-            card.setBackground(cardBackground);
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.setGravity(Gravity.CENTER_HORIZONTAL);
+            content.setPadding(dp(40), dp(24), dp(40), dp(24));
+            scrim.addView(content, new FrameLayout.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT));
 
-            int cardWidth = Math.min(dp(560),
-                    (int) (getResources().getDisplayMetrics().widthPixels * 0.90f));
-            FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(
-                    cardWidth, WindowManager.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-            scrim.addView(card, cardParams);
-
-            FrameLayout illustrationFrame = new FrameLayout(this);
-            LinearLayout.LayoutParams illustrationParams = new LinearLayout.LayoutParams(
-                    dp(130), dp(154));
-            illustrationParams.gravity = Gravity.CENTER_HORIZONTAL;
-            illustrationParams.bottomMargin = dp(4);
-            RemoteIllustrationView illustration = new RemoteIllustrationView(this);
-            illustrationFrame.addView(illustration, new FrameLayout.LayoutParams(
-                    dp(130), dp(154), Gravity.CENTER));
-            card.addView(illustrationFrame, illustrationParams);
-
-            TextView eyebrow = textView("SONY TV VRC 001", 12, Color.rgb(105, 207, 204), true);
+            TextView eyebrow = textView("SONY · BLUETOOTH", 14,
+                    Color.rgb(105, 207, 204), true);
             eyebrow.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams eyebrowParams = wrapCenter();
-            eyebrowParams.topMargin = dp(2);
-            card.addView(eyebrow, eyebrowParams);
+            content.addView(eyebrow, wrapCenter());
 
-            TextView heading = textView("Восстановление пульта", 23, Color.WHITE, true);
+            TextView heading = textView("Подключение пульта", 30, Color.WHITE, true);
             heading.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams headingParams = wrapCenter();
             headingParams.topMargin = dp(8);
-            card.addView(heading, headingParams);
+            content.addView(heading, headingParams);
 
-            TextView explanation = textView(
-                    "Служебное BLE-соединение не восстановилось. Это не удаляет сопряжение и не перезапускает Bluetooth. Проверь кнопки пульта: отказ GATT сам по себе ещё не доказывает, что HID-ввод пропал.",
-                    15, Color.rgb(211, 221, 231), false);
-            explanation.setGravity(Gravity.CENTER);
-            explanation.setLineSpacing(dp(3), 1.0f);
-            LinearLayout.LayoutParams explanationParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            explanationParams.topMargin = dp(12);
-            card.addView(explanation, explanationParams);
+            TextView subtitle = textView(
+                    "Чтобы подключить пульт, одновременно зажмите две кнопки:",
+                    18, Color.rgb(203, 215, 228), false);
+            subtitle.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams subtitleParams = wrapCenter();
+            subtitleParams.topMargin = dp(8);
+            content.addView(subtitle, subtitleParams);
 
-            TextView instruction = textView(
-                    "Для повторного сопряжения зажми на пульте Assistant + Volume −, затем выбери Sony TV VRC 001 в настройках Bluetooth телевизора.",
-                    15, Color.WHITE, true);
-            instruction.setGravity(Gravity.CENTER);
-            instruction.setLineSpacing(dp(3), 1.0f);
-            LinearLayout.LayoutParams instructionParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            instructionParams.topMargin = dp(14);
-            card.addView(instruction, instructionParams);
+            RemoteIllustrationView illustration = new RemoteIllustrationView(this);
+            LinearLayout.LayoutParams illustrationParams = new LinearLayout.LayoutParams(
+                    dp(230), 0, 1.0f);
+            illustrationParams.gravity = Gravity.CENTER_HORIZONTAL;
+            illustrationParams.topMargin = dp(8);
+            illustrationParams.bottomMargin = dp(8);
+            content.addView(illustration, illustrationParams);
 
-            Button retryButton = makeButton("Повторить подключение",
-                    Color.rgb(0, 137, 142), this::retryFromUserAction);
-            LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
-            buttonParams.topMargin = dp(20);
-            card.addView(retryButton, buttonParams);
+            LinearLayout keys = new LinearLayout(this);
+            keys.setOrientation(LinearLayout.HORIZONTAL);
+            keys.setGravity(Gravity.CENTER);
+            TextView assistant = keyChip("GOOGLE ASSISTANT");
+            TextView plus = textView("+", 24, Color.WHITE, true);
+            plus.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams plusParams = new LinearLayout.LayoutParams(
+                    dp(42), dp(58));
+            TextView volume = keyChip("VOLUME  −");
+            LinearLayout.LayoutParams keyParams = new LinearLayout.LayoutParams(
+                    dp(250), dp(58));
+            keys.addView(assistant, keyParams);
+            keys.addView(plus, plusParams);
+            keys.addView(volume, new LinearLayout.LayoutParams(dp(210), dp(58)));
+            content.addView(keys, wrapCenter());
 
-            Button settingsButton = makeButton("Открыть настройки Bluetooth",
-                    Color.rgb(49, 67, 87), () -> {
-                        hideRecoveryOverlay();
-                        try {
-                            Intent settings = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
-                            settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            startActivity(settings);
-                        } catch (Exception e) {
-                            log("Не удалось открыть настройки Bluetooth: " + e);
-                            showRecoveryOverlay("Открой Bluetooth вручную в настройках телевизора.");
-                        }
-                    });
-            LinearLayout.LayoutParams settingsParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
-            settingsParams.topMargin = dp(9);
-            card.addView(settingsButton, settingsParams);
+            TextView footer = textView(
+                    "Удерживайте обе кнопки. Телевизор попробует подключить пульт автоматически.",
+                    17, Color.rgb(203, 215, 228), false);
+            footer.setGravity(Gravity.CENTER);
+            footer.setLineSpacing(dp(3), 1.0f);
+            LinearLayout.LayoutParams footerParams = wrapCenter();
+            footerParams.topMargin = dp(18);
+            content.addView(footer, footerParams);
 
-            Button dismissButton = makeButton("Скрыть экран",
-                    Color.rgb(37, 48, 64), this::hideRecoveryOverlay);
-            LinearLayout.LayoutParams dismissParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(44));
-            dismissParams.topMargin = dp(8);
-            card.addView(dismissButton, dismissParams);
+            TextView status = textView(
+                    "Ожидаю подключение… Экран закроется сам, когда пульт появится в системе.",
+                    14, Color.rgb(105, 207, 204), true);
+            status.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams statusParams = wrapCenter();
+            statusParams.topMargin = dp(12);
+            content.addView(status, statusParams);
 
             WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
-                            WindowManager.LayoutParams.FLAG_DIM_BEHIND,
-                    PixelFormat.TRANSLUCENT);
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS |
+                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                    PixelFormat.OPAQUE);
             params.gravity = Gravity.CENTER;
-            params.dimAmount = 0.35f;
             params.setTitle("Sony remote recovery");
 
             windowManager.addView(scrim, params);
             recoveryOverlay = scrim;
             recoveryVisible = true;
-            scrim.requestFocus();
-            retryButton.requestFocus();
-            log("Полноэкранный экран восстановления показан поверх интерфейса ТВ.");
+            log("Полноэкранная инструкция показана; overlay не перехватывает кнопки/нажатия.");
         } catch (SecurityException e) {
             log("Не удалось показать overlay: " + e);
         } catch (Exception e) {
-            log("Ошибка создания экрана восстановления: " + e);
+            log("Ошибка создания экрана подключения: " + e);
         }
+    }
+
+    private TextView keyChip(String label) {
+        TextView view = textView(label, 16, Color.WHITE, true);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(Color.rgb(25, 50, 63));
+        background.setCornerRadius(dp(14));
+        background.setStroke(dp(2), Color.rgb(98, 221, 213));
+        view.setBackground(background);
+        return view;
     }
 
     private void hideRecoveryOverlay() {
@@ -660,6 +725,12 @@ public final class KeepAliveService extends Service {
 
     @Override public void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        if (inputListenerRegistered && inputManager != null) {
+            try {
+                inputManager.unregisterInputDeviceListener(inputDeviceListener);
+            } catch (Exception ignored) {}
+            inputListenerRegistered = false;
+        }
         if (receiverRegistered) {
             try { unregisterReceiver(systemReceiver); } catch (Exception ignored) {}
             receiverRegistered = false;
