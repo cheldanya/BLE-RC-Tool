@@ -71,8 +71,7 @@ public final class KeepAliveService extends Service {
     private static final UUID BATTERY_LEVEL =
             UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb");
 
-    private static final long POLL_INTERVAL_MS = 5L * 60L * 1000L;
-    private static final long RETRY_DELAY_MS = 2L * 60L * 1000L;
+    private static final long POLL_INTERVAL_MS = 30L * 60L * 1000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private BluetoothGatt gatt;
@@ -119,23 +118,23 @@ public final class KeepAliveService extends Service {
     private boolean recoveryRequired = false;
     private boolean readInFlight = false;
     private boolean connectionInProgress = false;
-    private int reconnectAttempts = 0;
+    private boolean gattAttempted = false;
     private boolean receiverRegistered = false;
 
     private final Runnable readTimeoutTask = () -> {
         if (readInFlight) {
             readInFlight = false;
-            log("READ 0x2A19 timeout (30 s); закрываю GATT-клиент и запускаю ограниченное восстановление.");
-            retryOnce("Battery Level read timeout");
+            log("READ 0x2A19 timeout (30 s); закрываю GATT-клиент без автоматического переподключения.");
+            finishGattSession("Battery Level read timeout");
         }
     };
     private final Runnable phaseTimeoutTask = () -> {
         if (gatt != null && batteryCharacteristic == null) {
-            retryOnce("GATT connection/service discovery timeout");
+            finishGattSession("GATT connection/service discovery timeout");
         }
     };
     private final Runnable pollTask = this::readBattery;
-    private final Runnable retryTask = this::connectToRemote;
+    private final Runnable initialConnectTask = this::connectToRemote;
 
     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -147,17 +146,16 @@ public final class KeepAliveService extends Service {
                     scheduleHidStateCheck("Bluetooth STATE_ON", 1000L);
                 }
                 if (state == BluetoothAdapter.STATE_ON && gatt == null &&
-                        !connectionInProgress && reconnectAttempts == 0) {
-                    log("Bluetooth снова включён; одна штатная попытка через Android API.");
-                    handler.removeCallbacks(retryTask);
-                    handler.postDelayed(retryTask, 1500L);
+                        !connectionInProgress && !gattAttempted) {
+                    log("Bluetooth включён; выполняю единственную начальную GATT-попытку.");
+                    handler.removeCallbacks(initialConnectTask);
+                    handler.postDelayed(initialConnectTask, 1500L);
                 } else if (state == BluetoothAdapter.STATE_TURNING_OFF ||
                         state == BluetoothAdapter.STATE_OFF) {
                     handler.removeCallbacks(pollTask);
-                    handler.removeCallbacks(retryTask);
+                    handler.removeCallbacks(initialConnectTask);
                     batteryCharacteristic = null;
                     closeGattClientOnly();
-                    if (!recoveryRequired) reconnectAttempts = 0;
                     log("Bluetooth выключается/выключен; GATT-клиент закрыт без raw HCI-команд.");
                     scheduleHidStateCheck("Bluetooth STATE_OFF", 500L);
                 }
@@ -174,9 +172,10 @@ public final class KeepAliveService extends Service {
                     scheduleHidStateCheck("bond state changed", 1000L);
                     if (state == BluetoothDevice.BOND_BONDED) {
                         log("Пульт снова сопряжён пользователем; запускаю одну попытку GATT-соединения.");
-                        reconnectAttempts = 0;
-                        handler.removeCallbacks(retryTask);
-                        handler.postDelayed(retryTask, 1500L);
+                        handler.removeCallbacks(initialConnectTask);
+                        if (!gattAttempted) {
+                            handler.postDelayed(initialConnectTask, 1500L);
+                        }
                     }
                 } catch (SecurityException e) {
                     log("Не удалось проверить событие сопряжения: " + e);
@@ -248,7 +247,10 @@ public final class KeepAliveService extends Service {
     }
 
     private void connectToRemote() {
-        if (gatt != null || connectionInProgress) return;
+        if (gattAttempted || gatt != null || connectionInProgress) {
+            if (gattAttempted) log("Единственная автоматическая GATT-попытка уже использована; автоповтор запрещён.");
+            return;
+        }
 
         try {
             BluetoothManager manager = getSystemService(BluetoothManager.class);
@@ -260,18 +262,18 @@ public final class KeepAliveService extends Service {
 
             BluetoothDevice remote = adapter.getRemoteDevice(REMOTE_MAC);
             if (remote.getBondState() != BluetoothDevice.BOND_BONDED) {
-                reconnectAttempts = 1;
                 log("Пульт сейчас не сопряжён с телевизором. Не удаляю и не создаю bond автоматически; экран определяется по HID-состоянию.");
                 return;
             }
 
+            gattAttempted = true;
             connectionInProgress = true;
-            log("Одна LE-попытка к ранее сопряжённому пульту " + REMOTE_MAC +
-                    ". BLE scan и циклические подключения отключены.");
+            log("Единственная автоматическая LE-попытка к ранее сопряжённому пульту " + REMOTE_MAC +
+                    ". BLE scan и автоматические повторы отключены.");
             gatt = remote.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
             if (gatt == null) {
                 connectionInProgress = false;
-                retryOnce("connectGatt вернул null");
+                finishGattSession("connectGatt вернул null");
             } else {
                 handler.removeCallbacks(phaseTimeoutTask);
                 handler.postDelayed(phaseTimeoutTask, 30_000L);
@@ -303,12 +305,12 @@ public final class KeepAliveService extends Service {
                         started = source.discoverServices();
                     } catch (SecurityException e) {
                         log("discoverServices запрещён: " + e);
-                        retryOnce("ошибка доступа discoverServices");
+                        finishGattSession("ошибка доступа discoverServices");
                         return;
                     }
-                    if (!started) retryOnce("discoverServices не запустился");
+                    if (!started) finishGattSession("discoverServices не запустился");
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    retryOnce("GATT отключён, status=" + status);
+                    finishGattSession("GATT отключён, status=" + status);
                 }
             });
         }
@@ -318,7 +320,7 @@ public final class KeepAliveService extends Service {
                 if (source != gatt) return;
                 handler.removeCallbacks(phaseTimeoutTask);
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    retryOnce("ошибка обнаружения GATT-сервисов, status=" + status);
+                    finishGattSession("ошибка обнаружения GATT-сервисов, status=" + status);
                     return;
                 }
 
@@ -329,11 +331,10 @@ public final class KeepAliveService extends Service {
                 if (batteryCharacteristic == null ||
                         (batteryCharacteristic.getProperties() &
                                 BluetoothGattCharacteristic.PROPERTY_READ) == 0) {
-                    retryOnce("Battery Service/READ 0x2A19 не найден");
+                    finishGattSession("Battery Service/READ 0x2A19 не найден");
                     return;
                 }
 
-                reconnectAttempts = 0;
                 log("Battery Service 0x180F и READ 0x2A19 найдены. Первое чтение; HID-экран не меняю.");
                 readBattery();
             });
@@ -384,7 +385,7 @@ public final class KeepAliveService extends Service {
             if (readInFlight) {
                 handler.removeCallbacks(readTimeoutTask);
                 handler.postDelayed(readTimeoutTask, 30_000L);
-                log("Отправлен штатный GATT READ 0x2A19; следующий опрос через 5 минут после ответа.");
+                log("Отправлен штатный GATT READ 0x2A19; следующий опрос через 30 минут после ответа.");
             } else {
                 log("Android не принял READ 0x2A19; повторю только по расписанию.");
                 scheduleNextRead();
@@ -403,7 +404,7 @@ public final class KeepAliveService extends Service {
         }
     }
 
-    private void retryOnce(String reason) {
+    private void finishGattSession(String reason) {
         log(reason + ".");
         handler.removeCallbacks(phaseTimeoutTask);
         handler.removeCallbacks(readTimeoutTask);
@@ -411,21 +412,14 @@ public final class KeepAliveService extends Service {
         batteryCharacteristic = null;
         readInFlight = false;
         closeGattClientOnly();
-
-        if (reconnectAttempts == 0) {
-            reconnectAttempts = 1;
-            log("Одна автоматическая повторная попытка через 2 минуты; бесконечного цикла нет.");
-            handler.removeCallbacks(retryTask);
-            handler.postDelayed(retryTask, RETRY_DELAY_MS);
-        } else {
-            log("Автоматические GATT-попытки исчерпаны. HID-экран не зависит от GATT; bond и Bluetooth не трогаю.");
-        }
+        log("GATT-монитор остановлен. Автоматических повторов в этом запуске не будет; HID-контроль продолжает работать.");
     }
 
     private void retryFromUserAction() {
-        log("Пользователь запросил повторное подключение.");
-        handler.removeCallbacks(retryTask);
-        reconnectAttempts = 0;
+        log("Пользователь вручную запросил одну новую GATT-попытку.");
+        handler.removeCallbacks(initialConnectTask);
+        closeGattClientOnly();
+        gattAttempted = false;
         connectToRemote();
     }
 
@@ -484,7 +478,10 @@ public final class KeepAliveService extends Service {
 
         try {
             FrameLayout scrim = new FrameLayout(this);
-            scrim.setBackgroundColor(Color.rgb(5, 9, 16));
+            GradientDrawable backdrop = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    new int[] { Color.rgb(16, 23, 32), Color.rgb(7, 11, 17), Color.rgb(13, 19, 27) });
+            scrim.setBackground(backdrop);
             scrim.setFocusable(false);
             scrim.setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_FULLSCREEN |
@@ -494,73 +491,122 @@ public final class KeepAliveService extends Service {
                             View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION |
                             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
 
-            LinearLayout content = new LinearLayout(this);
-            content.setOrientation(LinearLayout.VERTICAL);
-            content.setGravity(Gravity.CENTER_HORIZONTAL);
-            content.setPadding(dp(40), dp(24), dp(40), dp(24));
-            scrim.addView(content, new FrameLayout.LayoutParams(
+            LinearLayout layout = new LinearLayout(this);
+            layout.setOrientation(LinearLayout.HORIZONTAL);
+            layout.setGravity(Gravity.CENTER);
+            layout.setPadding(dp(42), dp(24), dp(42), dp(24));
+            scrim.addView(layout, new FrameLayout.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT));
 
-            TextView eyebrow = textView("SONY · BLUETOOTH", 14,
-                    Color.rgb(105, 207, 204), true);
-            eyebrow.setGravity(Gravity.CENTER);
-            content.addView(eyebrow, wrapCenter());
+            RemoteIllustrationView illustration = new RemoteIllustrationView(this);
+            LinearLayout.LayoutParams remoteParams = new LinearLayout.LayoutParams(dp(300),
+                    LinearLayout.LayoutParams.MATCH_PARENT);
+            remoteParams.rightMargin = dp(36);
+            layout.addView(illustration, remoteParams);
 
-            TextView heading = textView("Подключение пульта", 30, Color.WHITE, true);
-            heading.setGravity(Gravity.CENTER);
+            LinearLayout glass = new LinearLayout(this);
+            glass.setOrientation(LinearLayout.VERTICAL);
+            glass.setGravity(Gravity.CENTER_VERTICAL);
+            glass.setPadding(dp(32), dp(24), dp(32), dp(24));
+            GradientDrawable glassBackground = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    new int[] { Color.argb(48, 225, 233, 241), Color.argb(26, 160, 178, 195) });
+            glassBackground.setCornerRadius(dp(30));
+            glassBackground.setStroke(dp(1), Color.argb(62, 237, 243, 248));
+            glass.setBackground(glassBackground);
+            if (Build.VERSION.SDK_INT >= 21) glass.setElevation(dp(18));
+
+            LinearLayout.LayoutParams glassParams = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.MATCH_PARENT, 1.0f);
+            glassParams.topMargin = dp(28);
+            glassParams.bottomMargin = dp(28);
+            layout.addView(glass, glassParams);
+
+            LinearLayout header = new LinearLayout(this);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            TextView eyebrow = textView("SONY  ·  BLUETOOTH", 13,
+                    Color.rgb(190, 201, 213), true);
+            eyebrow.setGravity(Gravity.CENTER_VERTICAL);
+            header.addView(eyebrow, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
+            TextView statusPill = textView("PAIRING", 11,
+                    Color.rgb(207, 194, 165), true);
+            statusPill.setGravity(Gravity.CENTER);
+            statusPill.setPadding(dp(13), dp(8), dp(13), dp(8));
+            GradientDrawable pill = new GradientDrawable();
+            pill.setColor(Color.argb(36, 215, 200, 172));
+            pill.setCornerRadius(dp(20));
+            pill.setStroke(dp(1), Color.argb(62, 220, 207, 181));
+            statusPill.setBackground(pill);
+            header.addView(statusPill);
+            glass.addView(header, wrapCenter());
+
+            TextView heading = textView("Подключение пульта", 31,
+                    Color.rgb(246, 247, 249), true);
+            heading.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams headingParams = wrapCenter();
-            headingParams.topMargin = dp(8);
-            content.addView(heading, headingParams);
+            headingParams.topMargin = dp(20);
+            glass.addView(heading, headingParams);
 
             TextView subtitle = textView(
-                    "Чтобы подключить пульт, одновременно зажмите две кнопки:",
-                    18, Color.rgb(203, 215, 228), false);
-            subtitle.setGravity(Gravity.CENTER);
+                    "Возьмите пульт и одновременно удерживайте две выделенные кнопки.",
+                    18, Color.rgb(202, 210, 219), false);
+            subtitle.setGravity(Gravity.CENTER_VERTICAL);
+            subtitle.setLineSpacing(dp(3), 1.0f);
             LinearLayout.LayoutParams subtitleParams = wrapCenter();
-            subtitleParams.topMargin = dp(8);
-            content.addView(subtitle, subtitleParams);
-
-            RemoteIllustrationView illustration = new RemoteIllustrationView(this);
-            LinearLayout.LayoutParams illustrationParams = new LinearLayout.LayoutParams(
-                    dp(230), 0, 1.0f);
-            illustrationParams.gravity = Gravity.CENTER_HORIZONTAL;
-            illustrationParams.topMargin = dp(8);
-            illustrationParams.bottomMargin = dp(8);
-            content.addView(illustration, illustrationParams);
+            subtitleParams.topMargin = dp(9);
+            glass.addView(subtitle, subtitleParams);
 
             LinearLayout keys = new LinearLayout(this);
             keys.setOrientation(LinearLayout.HORIZONTAL);
-            keys.setGravity(Gravity.CENTER);
-            TextView assistant = keyChip("GOOGLE ASSISTANT");
-            TextView plus = textView("+", 24, Color.WHITE, true);
-            plus.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams plusParams = new LinearLayout.LayoutParams(
-                    dp(42), dp(58));
-            TextView volume = keyChip("VOLUME  −");
-            LinearLayout.LayoutParams keyParams = new LinearLayout.LayoutParams(
-                    dp(250), dp(58));
-            keys.addView(assistant, keyParams);
-            keys.addView(plus, plusParams);
-            keys.addView(volume, new LinearLayout.LayoutParams(dp(210), dp(58)));
-            content.addView(keys, wrapCenter());
+            keys.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams keysParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(96));
+            keysParams.topMargin = dp(24);
+            glass.addView(keys, keysParams);
 
-            TextView footer = textView(
-                    "Удерживайте обе кнопки. Телевизор попробует подключить пульт автоматически.",
-                    17, Color.rgb(203, 215, 228), false);
-            footer.setGravity(Gravity.CENTER);
-            footer.setLineSpacing(dp(3), 1.0f);
-            LinearLayout.LayoutParams footerParams = wrapCenter();
-            footerParams.topMargin = dp(18);
-            content.addView(footer, footerParams);
+            LinearLayout assistantCard = createGlassKeyCard("ЦВЕТНАЯ КНОПКА",
+                    "Google Assistant", "держать", true);
+            LinearLayout volumeCard = createGlassKeyCard("ЛЕВЫЙ РЕГУЛЯТОР",
+                    "Volume −", "держать", false);
+            LinearLayout.LayoutParams keyCardParams = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.MATCH_PARENT, 1.0f);
+            keyCardParams.rightMargin = dp(12);
+            keys.addView(assistantCard, keyCardParams);
+            LinearLayout.LayoutParams volumeParams = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.MATCH_PARENT, 1.0f);
+            keys.addView(volumeCard, volumeParams);
 
-            TextView status = textView(
-                    "Ожидаю подключение… Экран закроется сам, когда пульт появится в системе.",
-                    14, Color.rgb(105, 207, 204), true);
-            status.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams statusParams = wrapCenter();
-            statusParams.topMargin = dp(12);
-            content.addView(status, statusParams);
+            TextView duration = textView("Удерживайте обе кнопки около 2 секунд.",
+                    16, Color.rgb(230, 233, 237), true);
+            duration.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams durationParams = wrapCenter();
+            durationParams.topMargin = dp(19);
+            glass.addView(duration, durationParams);
+
+            View separator = new View(this);
+            separator.setBackgroundColor(Color.argb(38, 230, 237, 243));
+            LinearLayout.LayoutParams separatorParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+            separatorParams.topMargin = dp(22);
+            separatorParams.bottomMargin = dp(17);
+            glass.addView(separator, separatorParams);
+
+            LinearLayout footer = new LinearLayout(this);
+            footer.setOrientation(LinearLayout.HORIZONTAL);
+            footer.setGravity(Gravity.CENTER_VERTICAL);
+            TextView dot = textView("●", 13, Color.rgb(178, 190, 203), true);
+            dot.setGravity(Gravity.CENTER);
+            footer.addView(dot, new LinearLayout.LayoutParams(dp(24), dp(28)));
+            TextView waiting = textView(
+                    "Ожидание подключения… Экран исчезнет автоматически, когда пульт подключится.",
+                    14, Color.rgb(185, 196, 207), false);
+            waiting.setGravity(Gravity.CENTER_VERTICAL);
+            footer.addView(waiting, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
+            glass.addView(footer, wrapCenter());
 
             WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
@@ -577,7 +623,7 @@ public final class KeepAliveService extends Service {
             windowManager.addView(scrim, params);
             recoveryOverlay = scrim;
             recoveryVisible = true;
-            log("Полноэкранная инструкция показана; overlay не перехватывает кнопки/нажатия.");
+            log("Полноэкранный iOS-style glass экран показан; сам пульт отрисован матовым чёрным и непрозрачным.");
         } catch (SecurityException e) {
             log("Не удалось показать overlay: " + e);
         } catch (Exception e) {
@@ -585,28 +631,34 @@ public final class KeepAliveService extends Service {
         }
     }
 
-    private TextView keyChip(String label) {
-        TextView view = textView(label, 16, Color.WHITE, true);
-        view.setGravity(Gravity.CENTER);
-        view.setPadding(dp(12), dp(10), dp(12), dp(10));
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.rgb(25, 50, 63));
-        background.setCornerRadius(dp(14));
-        background.setStroke(dp(2), Color.rgb(98, 221, 213));
-        view.setBackground(background);
-        return view;
-    }
+    private LinearLayout createGlassKeyCard(String overline, String title,
+            String note, boolean assistant) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(16), dp(10), dp(16), dp(10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.argb(30, 226, 234, 241));
+        bg.setCornerRadius(dp(18));
+        bg.setStroke(dp(1), Color.argb(42, 244, 247, 250));
+        card.setBackground(bg);
 
-    private void hideRecoveryOverlay() {
-        if (recoveryOverlay != null && windowManager != null) {
-            try {
-                windowManager.removeViewImmediate(recoveryOverlay);
-            } catch (Exception e) {
-                log("Ошибка закрытия recovery overlay: " + e);
-            }
-        }
-        recoveryOverlay = null;
-        recoveryVisible = false;
+        TextView top = textView(overline, 10, Color.rgb(175, 186, 198), true);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(top, wrapCenter());
+
+        TextView main = textView(title, 19, Color.rgb(247, 247, 248), true);
+        main.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams mainParams = wrapCenter();
+        mainParams.topMargin = dp(6);
+        card.addView(main, mainParams);
+
+        TextView bottom = textView(note, 12, Color.rgb(194, 201, 209), false);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams bottomParams = wrapCenter();
+        bottomParams.topMargin = dp(3);
+        card.addView(bottom, bottomParams);
+        return card;
     }
 
     private TextView textView(String value, int sizeSp, int color, boolean bold) {
@@ -760,131 +812,166 @@ public final class KeepAliveService extends Service {
 
         RemoteIllustrationView(Context context) {
             super(context);
-            setContentDescription("Sony voice remote; highlighted Google Assistant and Volume minus buttons");
+            setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+            setContentDescription("Непрозрачный чёрный пульт Sony с выделенными цветной кнопкой Assistant и Volume минус");
         }
 
-        private void fill(Canvas canvas, int color) {
+        private void fill(int color) {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(color);
             paint.setStrokeWidth(1);
+            paint.clearShadowLayer();
         }
 
-        private void outline(Canvas canvas, int color, float width) {
+        private void stroke(int color, float width) {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(width);
             paint.setColor(color);
+            paint.clearShadowLayer();
         }
 
-        private void label(Canvas canvas, String text, float x, float y, float size, int color) {
+        private void text(Canvas canvas, String value, float x, float y,
+                float size, int color, boolean bold) {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(color);
-            paint.setTypeface(Typeface.DEFAULT_BOLD);
             paint.setTextSize(size);
+            paint.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             paint.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText(text, x, y, paint);
+            canvas.drawText(value, x, y, paint);
+        }
+
+        private void button(Canvas canvas, float x, float y, float radius,
+                String label, int labelColor) {
+            fill(Color.rgb(27, 30, 35));
+            canvas.drawCircle(x, y, radius, paint);
+            stroke(Color.rgb(65, 70, 77), 2.0f);
+            canvas.drawCircle(x, y, radius, paint);
+            text(canvas, label, x, y + 6, radius * 0.86f, labelColor, true);
+        }
+
+        private void roundedKey(Canvas canvas, RectF bounds, float radius, String label,
+                float textSize, int textColor) {
+            fill(Color.rgb(30, 33, 38));
+            canvas.drawRoundRect(bounds, radius, radius, paint);
+            stroke(Color.rgb(64, 69, 76), 1.5f);
+            canvas.drawRoundRect(bounds, radius, radius, paint);
+            if (label != null && !label.isEmpty()) {
+                text(canvas, label, bounds.centerX(), bounds.centerY() + textSize * 0.34f,
+                        textSize, textColor, true);
+            }
+        }
+
+        private void triangle(Canvas canvas, float cx, float cy, float size,
+                int color, int direction) {
+            float[] p;
+            if (direction == 0) {
+                p = new float[] {cx, cy-size, cx-size, cy+size*0.8f, cx+size, cy+size*0.8f};
+            } else if (direction == 1) {
+                p = new float[] {cx+size, cy, cx-size*0.8f, cy-size, cx-size*0.8f, cy+size};
+            } else if (direction == 2) {
+                p = new float[] {cx, cy+size, cx-size, cy-size*0.8f, cx+size, cy-size*0.8f};
+            } else {
+                p = new float[] {cx-size, cy, cx+size*0.8f, cy-size, cx+size*0.8f, cy+size};
+            }
+            android.graphics.Path path = new android.graphics.Path();
+            path.moveTo(p[0], p[1]);
+            path.lineTo(p[2], p[3]);
+            path.lineTo(p[4], p[5]);
+            path.close();
+            fill(color);
+            canvas.drawPath(path, paint);
         }
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float scale = Math.min(getWidth() / 260f, getHeight() / 560f);
+            float scale = Math.min(getWidth() / 280f, getHeight() / 1000f);
             canvas.save();
-            canvas.translate((getWidth() - 260f * scale) / 2f,
-                    (getHeight() - 560f * scale) / 2f);
+            canvas.translate((getWidth() - 280f * scale) / 2f,
+                    (getHeight() - 1000f * scale) / 2f);
             canvas.scale(scale, scale);
 
-            // Slim RMF-TX800P-style front silhouette.
-            fill(canvas, Color.rgb(9, 13, 20));
-            canvas.drawRoundRect(new RectF(83, 7, 177, 553), 42, 42, paint);
-            outline(canvas, Color.rgb(101, 119, 137), 3);
-            canvas.drawRoundRect(new RectF(83, 7, 177, 553), 42, 42, paint);
+            // Matte black, fully opaque body. Transparency belongs only to the glass UI.
+            fill(Color.rgb(13, 15, 18));
+            canvas.drawRoundRect(new RectF(22, 8, 258, 992), 27, 27, paint);
+            stroke(Color.rgb(82, 88, 96), 3);
+            canvas.drawRoundRect(new RectF(22, 8, 258, 992), 27, 27, paint);
+            fill(Color.rgb(23, 26, 31));
+            canvas.drawRoundRect(new RectF(28, 14, 252, 986), 23, 23, paint);
 
-            fill(canvas, Color.rgb(52, 65, 80));
-            canvas.drawCircle(159, 42, 11, paint);
-            fill(canvas, Color.rgb(111, 209, 157));
-            canvas.drawCircle(159, 42, 5, paint);
+            button(canvas, 205, 64, 17, "⏻", Color.rgb(166, 177, 157));
+            button(canvas, 91, 150, 21, "TV", Color.rgb(224, 226, 229));
+            button(canvas, 146, 150, 16, "○", Color.rgb(100, 107, 116));
+            button(canvas, 202, 150, 21, "⚙", Color.rgb(222, 224, 227));
+            button(canvas, 91, 235, 21, "↪", Color.rgb(218, 222, 226));
+            button(canvas, 202, 235, 21, "123", Color.rgb(218, 222, 226));
 
-            fill(canvas, Color.rgb(36, 48, 63));
-            canvas.drawCircle(108, 91, 13, paint);
-            canvas.drawCircle(132, 91, 11, paint);
-            canvas.drawCircle(159, 91, 13, paint);
-            label(canvas, "TV", 108, 95, 10, Color.WHITE);
-            fill(canvas, Color.rgb(90, 106, 123));
-            canvas.drawCircle(132, 91, 4, paint);
-            label(canvas, "⚙", 159, 95, 12, Color.WHITE);
+            fill(Color.rgb(28, 31, 36));
+            canvas.drawCircle(146, 375, 91, paint);
+            stroke(Color.rgb(71, 77, 85), 2.5f);
+            canvas.drawCircle(146, 375, 91, paint);
+            fill(Color.rgb(39, 43, 49));
+            canvas.drawCircle(146, 375, 69, paint);
+            stroke(Color.rgb(69, 75, 83), 1.5f);
+            canvas.drawCircle(146, 375, 69, paint);
+            triangle(canvas, 146, 322, 11, Color.rgb(177, 183, 190), 0);
+            triangle(canvas, 146, 428, 11, Color.rgb(177, 183, 190), 2);
+            triangle(canvas, 93, 375, 11, Color.rgb(177, 183, 190), 1);
+            triangle(canvas, 199, 375, 11, Color.rgb(177, 183, 190), 3);
+            fill(Color.rgb(47, 51, 58));
+            canvas.drawCircle(146, 375, 34, paint);
+            stroke(Color.rgb(84, 90, 98), 1.5f);
+            canvas.drawCircle(146, 375, 34, paint);
+            text(canvas, "✣", 146, 382, 24, Color.rgb(231, 233, 236), true);
 
-            fill(canvas, Color.rgb(36, 48, 63));
-            canvas.drawCircle(108, 139, 13, paint);
-            canvas.drawCircle(159, 139, 13, paint);
-            label(canvas, "↪", 108, 143, 12, Color.WHITE);
-            label(canvas, "123", 159, 143, 9, Color.WHITE);
+            button(canvas, 91, 548, 25, "↶", Color.rgb(227, 229, 232));
+            button(canvas, 202, 548, 25, "⌂", Color.rgb(227, 229, 232));
 
-            // Direction pad.
-            fill(canvas, Color.rgb(30, 42, 57));
-            canvas.drawCircle(130, 224, 52, paint);
-            outline(canvas, Color.rgb(104, 124, 145), 3);
-            canvas.drawCircle(130, 224, 52, paint);
-            fill(canvas, Color.rgb(82, 98, 116));
-            canvas.drawCircle(130, 224, 21, paint);
-            label(canvas, "＋", 130, 231, 19, Color.WHITE);
-            label(canvas, "▲", 130, 183, 12, Color.rgb(190, 202, 215));
-            label(canvas, "▼", 130, 271, 12, Color.rgb(190, 202, 215));
-            label(canvas, "◀", 89, 229, 12, Color.rgb(190, 202, 215));
-            label(canvas, "▶", 171, 229, 12, Color.rgb(190, 202, 215));
+            // Microphone icon and coloured Assistant key are separate physical controls.
+            fill(Color.rgb(224, 228, 233));
+            canvas.drawRoundRect(new RectF(140, 584, 152, 609), 6, 6, paint);
+            stroke(Color.rgb(224, 228, 233), 3);
+            canvas.drawArc(new RectF(132, 592, 160, 622), 0, 180, false, paint);
+            fill(Color.rgb(224, 228, 233));
+            canvas.drawLine(146, 622, 146, 628, paint);
+            canvas.drawLine(136, 628, 156, 628, paint);
 
-            fill(canvas, Color.rgb(38, 51, 67));
-            canvas.drawCircle(108, 294, 13, paint);
-            canvas.drawCircle(158, 294, 13, paint);
-            label(canvas, "↶", 108, 299, 13, Color.WHITE);
-            label(canvas, "⌂", 158, 299, 14, Color.WHITE);
+            // Google Assistant's four subdued coloured points, on its own physical key.
+            fill(Color.rgb(48, 105, 171));
+            canvas.drawCircle(137, 671, 8, paint);
+            fill(Color.rgb(71, 151, 110));
+            canvas.drawCircle(155, 679, 7, paint);
+            fill(Color.rgb(184, 74, 65));
+            canvas.drawCircle(155, 663, 6, paint);
+            fill(Color.rgb(203, 158, 74));
+            canvas.drawCircle(155, 695, 6, paint);
+            stroke(Color.rgb(185, 168, 139), 3);
+            canvas.drawCircle(146, 679, 29, paint);
 
-            // Microphone and highlighted Google Assistant key.
-            fill(canvas, Color.rgb(94, 110, 128));
-            canvas.drawRoundRect(new RectF(126, 321, 134, 337), 4, 4, paint);
-            outline(canvas, Color.rgb(94, 110, 128), 3);
-            canvas.drawArc(new RectF(119, 323, 141, 345), 0, 180, false, paint);
-            fill(canvas, Color.rgb(25, 39, 54));
-            canvas.drawCircle(130, 371, 20, paint);
-            outline(canvas, Color.rgb(98, 221, 213), 5);
-            canvas.drawCircle(130, 371, 25, paint);
-            fill(canvas, Color.rgb(66, 133, 244));
-            canvas.drawCircle(130, 364, 5, paint);
-            fill(canvas, Color.rgb(52, 168, 83));
-            canvas.drawCircle(137, 371, 5, paint);
-            fill(canvas, Color.rgb(251, 188, 5));
-            canvas.drawCircle(130, 378, 5, paint);
-            fill(canvas, Color.rgb(234, 67, 53));
-            canvas.drawCircle(123, 371, 5, paint);
+            // Volume rocker on the left; channel rocker on the right.
+            roundedKey(canvas, new RectF(72, 716, 111, 847), 18, "", 12, Color.WHITE);
+            roundedKey(canvas, new RectF(181, 716, 220, 847), 18, "", 12, Color.WHITE);
+            text(canvas, "+", 91, 747, 30, Color.rgb(224, 227, 231), true);
+            text(canvas, "◁", 91, 785, 16, Color.rgb(170, 177, 185), true);
+            text(canvas, "−", 91, 831, 29, Color.rgb(224, 227, 231), true);
+            text(canvas, "+", 200, 747, 30, Color.rgb(224, 227, 231), true);
+            text(canvas, "CH", 200, 790, 18, Color.rgb(216, 220, 225), true);
+            text(canvas, "−", 200, 831, 29, Color.rgb(224, 227, 231), true);
+            stroke(Color.rgb(185, 168, 139), 3);
+            canvas.drawRoundRect(new RectF(68, 808, 115, 851), 13, 13, paint);
 
-            // Volume and channel rockers; the lower left segment is Volume minus.
-            fill(canvas, Color.rgb(31, 45, 61));
-            canvas.drawRoundRect(new RectF(94, 397, 119, 461), 11, 11, paint);
-            canvas.drawRoundRect(new RectF(142, 397, 167, 461), 11, 11, paint);
-            label(canvas, "+", 106, 419, 17, Color.WHITE);
-            label(canvas, "−", 106, 451, 18, Color.WHITE);
-            label(canvas, "CH", 154, 430, 10, Color.WHITE);
-            label(canvas, "+", 154, 414, 14, Color.WHITE);
-            label(canvas, "−", 154, 451, 14, Color.WHITE);
-            outline(canvas, Color.rgb(98, 221, 213), 4);
-            canvas.drawRoundRect(new RectF(91, 429, 122, 464), 12, 12, paint);
+            button(canvas, 146, 875, 26, "×", Color.rgb(223, 226, 230));
+            button(canvas, 91, 927, 17, "▶", Color.rgb(220, 224, 228));
+            roundedKey(canvas, new RectF(132, 911, 160, 943), 5, "Ⅱ", 17,
+                    Color.rgb(224, 227, 231));
+            roundedKey(canvas, new RectF(182, 911, 220, 943), 5, "▤", 17,
+                    Color.rgb(224, 227, 231));
+            text(canvas, "YouTube", 100, 973, 12, Color.rgb(201, 204, 209), true);
+            text(canvas, "NETFLIX", 185, 973, 12, Color.rgb(178, 91, 82), true);
 
-            fill(canvas, Color.rgb(49, 64, 81));
-            canvas.drawCircle(130, 477, 10, paint);
-            canvas.drawCircle(105, 493, 10, paint);
-            canvas.drawCircle(155, 493, 10, paint);
-            label(canvas, "▶", 130, 481, 9, Color.WHITE);
-            label(canvas, "Ⅱ", 105, 497, 10, Color.WHITE);
-            label(canvas, "≡", 155, 497, 10, Color.WHITE);
-
-            fill(canvas, Color.rgb(42, 55, 71));
-            canvas.drawRoundRect(new RectF(94, 515, 166, 529), 6, 6, paint);
-            label(canvas, "YouTube   Netflix", 130, 525, 8, Color.WHITE);
-
-            // Callout rings mark the two buttons to hold together.
-            outline(canvas, Color.rgb(98, 221, 213), 2);
-            canvas.drawCircle(130, 371, 31, paint);
-            canvas.drawRoundRect(new RectF(88, 426, 125, 468), 13, 13, paint);
             canvas.restore();
         }
     }
+
+
 
 }
