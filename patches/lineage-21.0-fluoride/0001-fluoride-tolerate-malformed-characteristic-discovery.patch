@@ -238,3 +238,20 @@ diff --git a/system/stack/test/stack_include_test.cc b/system/stack/test/stack_i
 +  EXPECT_EQ("HCI_ERR_MIC_FAILURE",
 +            hci_reason_code_text(HCI_ERR_MIC_FAILURE));
  }
+diff --git a/system/gd/hci/acl_manager/le_impl.h b/system/gd/hci/acl_manager/le_impl.h
+--- a/system/gd/hci/acl_manager/le_impl.h
++++ b/system/gd/hci/acl_manager/le_impl.h
+@@ -524,10 +524,13 @@
+   }
+ 
+   static constexpr bool kRemoveConnectionAfterwards = true;
+   void on_le_disconnect(uint16_t handle, ErrorCode reason) {
+     AddressWithType remote_address = connections.getAddressWithType(handle);
++    if (reason == ErrorCode::CONNECTION_TERMINATED_DUE_TO_MIC_FAILURE) {
++      LOG_ERROR("LE link disconnected after MIC failure; handle=0x{:04x}", handle);
++    }
+     bool event_also_routes_to_other_receivers = connections.crash_on_unknown_handle_;
+     connections.crash_on_unknown_handle_ = false;
+     connections.execute(
+         handle,
+         [=](LeConnectionManagementCallbacks* callbacks) {
