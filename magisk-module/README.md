@@ -9,6 +9,7 @@ A minimal Magisk module for the paired Sony BLE remote.
 
 - Installs the helper APK as a systemless privileged app; it has no launcher activity or UI.
 - Grants only `BLUETOOTH_PRIVILEGED` through a dedicated priv-app allowlist so Android's own `cancelBondProcess()` can clear a timed-out pairing attempt.
+- Adds only this helper package to Android's hidden-API package allowlist; it does not change the device-wide hidden-API policy.
 - Starts one Android `connectedDevice` foreground service at boot from the Magisk service script.
 - On service startup, checks HID first. If the Sony remote is absent, saves its known identity address, removes the existing bond with Android's Bluetooth API, and starts a fresh LE bond.
 - Retries bonding indefinitely with a capped backoff when pairing times out or returns to `BOND_NONE`; a stale `BOND_BONDING` is canceled through the privileged Android API before retrying.
