@@ -1,0 +1,34 @@
+name: Validate Fluoride GATT patch
+
+on:
+  push:
+    branches:
+      - android-14-fluoride-gatt-tolerance
+    paths:
+      - "patches/lineage-21.0-fluoride/**"
+      - ".github/workflows/validate-fluoride-patch.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  apply-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v4
+
+      - name: Fetch matching LineageOS 21 Fluoride sources
+        run: |
+          git clone --depth 1 --branch lineage-21.0 \
+            https://github.com/LineageOS-TV-x86/android_packages_modules_Bluetooth.git \
+            "$RUNNER_TEMP/Bluetooth"
+
+      - name: Verify and apply patch
+        run: |
+          cd "$RUNNER_TEMP/Bluetooth"
+          PATCH="$GITHUB_WORKSPACE/patches/lineage-21.0-fluoride/0001-fluoride-tolerate-malformed-characteristic-discovery.patch"
+          git apply --check "$PATCH"
+          git apply "$PATCH"
+          git diff --check
+          git diff --stat
