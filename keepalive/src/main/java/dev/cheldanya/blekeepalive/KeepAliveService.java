@@ -161,8 +161,8 @@ public final class KeepAliveService extends Service {
     private final Runnable hidStateCheckTask = () -> {
         boolean connected = isRemoteInputConnected();
         if (connected) {
-            if (recoveryVisible) {
-                if (recoveryProgressIndicator != null &&
+            if (recoveryVisible || pairingRecoveryActive) {
+                if (recoveryVisible && recoveryProgressIndicator != null &&
                         recoveryProgressIndicator.getVisibility() != View.VISIBLE) {
                     recoveryProgressIndicator.setVisibility(View.VISIBLE);
                     log("HID обнаружен; показываю индикатор подключения до закрытия экрана.");
@@ -258,7 +258,8 @@ public final class KeepAliveService extends Service {
                     scheduleHidStateCheck("Bluetooth STATE_ON", 1000L);
                 }
                 if (state == BluetoothAdapter.STATE_ON && gatt == null &&
-                        !connectionInProgress && !gattAttempted) {
+                        !connectionInProgress && !gattAttempted &&
+                        !pairingRecoveryRequested && !pairingRecoveryActive) {
                     log("Bluetooth включён; выполняю единственную начальную GATT-попытку.");
                     handler.removeCallbacks(initialConnectTask);
                     handler.postDelayed(initialConnectTask, 1500L);
@@ -735,6 +736,11 @@ public final class KeepAliveService extends Service {
 
     private void handleIntervalDue(String source) {
         long now = SystemClock.elapsedRealtime();
+        if (pairingRecoveryRequested || pairingRecoveryActive) {
+            log("Контрольный GATT-срок перенесён: сейчас выполняется повторное BLE-сопряжение.");
+            scheduleIntervalDeadline(now + POLL_INTERVAL_MS, "после завершения pairing recovery");
+            return;
+        }
         long due = timerPrefs == null ? 0L :
                 timerPrefs.getLong(PREF_DUE_ELAPSED, nextIntervalDeadlineElapsed);
 
