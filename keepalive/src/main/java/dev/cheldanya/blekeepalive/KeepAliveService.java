@@ -29,6 +29,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Drawable;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -945,6 +946,32 @@ public final class KeepAliveService extends Service {
         return false;
     }
 
+    /**
+     * Send an idempotent MEDIA_PAUSE command when the recovery overlay appears.
+     * Unlike PLAY_PAUSE, MEDIA_PAUSE can never accidentally start playback.
+     */
+    private void pauseActiveMediaPlayback() {
+        try {
+            AudioManager audioManager =
+                    (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (audioManager == null) {
+                log("AudioManager недоступен; команду паузы отправить не удалось.");
+                return;
+            }
+
+            long eventTime = SystemClock.uptimeMillis();
+            KeyEvent down = new KeyEvent(eventTime, eventTime,
+                    KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0);
+            KeyEvent up = new KeyEvent(eventTime, eventTime + 1,
+                    KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0);
+            audioManager.dispatchMediaKeyEvent(down);
+            audioManager.dispatchMediaKeyEvent(up);
+            log("При показе окна отправлена команда MEDIA_PAUSE активному медиаплееру.");
+        } catch (Exception e) {
+            log("Не удалось отправить MEDIA_PAUSE: " + e);
+        }
+    }
+
     private void showRecoveryOverlay(String reason) {
         recoveryRequired = true;
         updateNotification(true);
@@ -1121,6 +1148,9 @@ public final class KeepAliveService extends Service {
             params.setTitle("Bluetooth remote recovery");
 
             windowManager.addView(scrim, params);
+            // Pause only after the overlay was successfully attached.
+            // MEDIA_PAUSE is idempotent and never toggles playback back on.
+            pauseActiveMediaPlayback();
             recoveryOverlay = scrim;
             recoveryProgressIndicator = progress;
             recoveryVisible = true;
