@@ -144,6 +144,9 @@ public final class KeepAliveService extends Service {
         schedulePairingRetry("за 15 секунд сканирования подходящий пульт не найден");
     };
     private int pairingAttemptCount = 0;
+    private int hidReconnectAttemptCount = 0;
+    private boolean hidHostProxyPending = false;
+    private static final int HID_HOST_PROFILE = 4; // BluetoothProfile.INPUT_DEVICE / HID_HOST
 
     private final Runnable pairingRetryTask = this::preparePairingAttempt;
     private final Runnable pairingBondTimeoutTask = this::handlePairingBondTimeout;
@@ -948,16 +951,23 @@ public final class KeepAliveService extends Service {
 
         pairingRecoveryActive = true;
         pairingAttemptCount = 0;
+        hidReconnectAttemptCount = 0;
         pairingRemovalPending = false;
         pairingAttemptInFlight = false;
         gattAttempted = false;
         handler.removeCallbacks(initialConnectTask);
         terminateGattForPairingRecovery();
         pairingCleanupAttempts = 0;
-        log("Запущен цикл восстановления: HID отсутствует, сначала полностью разрываю старое GATT/bond-состояние, затем сканирую и сопрягаю пульт заново.");
+        log("Запущено восстановление HID: сохраняю существующее сопряжение и не удаляю bond при потере связи.");
         BluetoothDevice staleRemote = getPairingRemote();
-        if (staleRemote != null && requestPairingTeardown(staleRemote, "HID отсутствует при старте восстановления")) {
-            return;
+        if (staleRemote != null) {
+            try {
+                int state = staleRemote.getBondState();
+                log("Состояние сохранённого bond перед восстановлением: " + state +
+                        " (12=BONDED, 11=BONDING, 10=NONE).");
+            } catch (SecurityException e) {
+                log("Не удалось проверить сохранённый bond: " + e);
+            }
         }
         preparePairingAttempt();
     }
@@ -995,6 +1005,22 @@ public final class KeepAliveService extends Service {
                 schedulePairingRetry("ожидаю доступность Bluetooth");
                 return;
             }
+            BluetoothDevice bondedRemote = getPairingRemote();
+            if (bondedRemote != null) {
+                int bondState = bondedRemote.getBondState();
+                if (bondState == BluetoothDevice.BOND_BONDED) {
+                    log("Bond сохранён; запрашиваю штатное подключение HID Host без повторного сопряжения.");
+                    requestHidHostConnect(bondedRemote);
+                    schedulePairingRetry("ожидаю восстановления системного HID-профиля");
+                    return;
+                } else if (bondState == BluetoothDevice.BOND_BONDING) {
+                    log("Сопряжение уже выполняется; не отменяю его и не удаляю запись.");
+                    schedulePairingRetry("ожидаю завершения уже запущенного bond");
+                    return;
+                }
+                log("Bond отсутствует; включаю BLE-сканирование только для обнаружения пульта в режиме сопряжения.");
+            }
+
             pairingScanner = adapter.getBluetoothLeScanner();
             if (pairingScanner == null) {
                 log("BluetoothLeScanner недоступен.");
@@ -1066,11 +1092,13 @@ public final class KeepAliveService extends Service {
         try {
             int state = device.getBondState();
             if (state == BluetoothDevice.BOND_BONDED) {
-                log("Найденный адрес всё ещё имеет старый bond без HID; принудительно удаляю bond перед новой привязкой.");
-                requestPairingTeardown(device, "сканирование обнаружило старый сопряжённый адрес без HID");
+                timerPrefs.edit().putString(PREF_PAIRING_REMOTE_MAC, address).apply();
+                log("Обнаружен уже сопряжённый Sony-пульт; сохраняю bond и запрашиваю HID Host connect.");
+                requestHidHostConnect(device);
+                schedulePairingRetry("целевой пульт найден, ожидаю HID-подключения");
             } else if (state == BluetoothDevice.BOND_BONDING) {
-                log("Найденный адрес завис в BOND_BONDING без HID; отменяю старое сопряжение.");
-                requestPairingTeardown(device, "сканирование обнаружило зависший BOND_BONDING");
+                log("Найденный пульт уже сопрягается; не отменяю BOND_BONDING.");
+                schedulePairingRetry("ожидаю завершения сопряжения найденного пульта");
             } else {
                 startBondAttempt(device);
             }
@@ -1214,7 +1242,9 @@ public final class KeepAliveService extends Service {
                 handler.removeCallbacks(pairingPostBondTask);
                 handler.postDelayed(pairingPostBondTask, 1500L);
             } else if (state == BluetoothDevice.BOND_BONDING) {
-                requestPairingTeardown(remote, "тайм-аут сопряжения, BOND_BONDING завис");
+                log("BOND_BONDING длится дольше тайм-аута; не удаляю bond и не вызываю cancelBondProcess.");
+                pairingAttemptInFlight = false;
+                schedulePairingRetry("ожидаю завершения сопряжения без разрушения bond");
             } else {
                 pairingAttemptInFlight = false;
                 schedulePairingRetry("тайм-аут без BOND_BONDED");
@@ -1236,16 +1266,16 @@ public final class KeepAliveService extends Service {
             int state = remote.getBondState();
             if (state == BluetoothDevice.BOND_BONDED) {
                 pairingAttemptInFlight = false;
-                log("BOND_BONDED есть, но HID не появился за контрольный интервал; выполняю полный teardown и новую привязку.");
-                requestPairingTeardown(remote, "после BOND_BONDED Android HID не появился");
+                log("Bond сохранён, но HID ещё отсутствует; повторяю штатный HID Host connect без удаления сопряжения.");
+                requestHidHostConnect(remote);
+                schedulePairingRetry("HID пока не появился после BOND_BONDED");
             } else if (state == BluetoothDevice.BOND_NONE) {
                 pairingAttemptInFlight = false;
-                schedulePairingRetry("bond исчез до появления HID");
+                schedulePairingRetry("bond отсутствует; ожидаю обнаружения пульта в режиме сопряжения");
             } else {
-                pairingRemovalPending = true;
-                boolean canceled = invokeBondMethod(remote, "cancelBondProcess");
-                log("После BOND_BONDED вернулось BOND_BONDING; отмена=" + canceled);
-                schedulePairingRetry("очистка незавершённого bonding");
+                pairingAttemptInFlight = false;
+                log("Пульт остаётся в BOND_BONDING; не отменяю текущее сопряжение.");
+                schedulePairingRetry("ожидаю завершения BOND_BONDING");
             }
         } catch (SecurityException e) {
             log("Ошибка проверки HID/bond после сопряжения: " + e);
@@ -1255,34 +1285,75 @@ public final class KeepAliveService extends Service {
 
     private void schedulePairingRetry(String reason) {
         if (!pairingRecoveryActive) return;
-        long multiplier = 1L << Math.min(Math.max(0, pairingAttemptCount - 1), 3);
+        long multiplier = 1L << Math.min(hidReconnectAttemptCount, 3);
         long delay = Math.min(PAIRING_RETRY_BASE_MS * multiplier, PAIRING_RETRY_MAX_MS);
+        hidReconnectAttemptCount = Math.min(hidReconnectAttemptCount + 1, 4);
         handler.removeCallbacks(pairingRetryTask);
         handler.postDelayed(pairingRetryTask, delay);
-        log("Следующая попытка bond через " + (delay / 1000L) + " с: " + reason + ".");
+        log("Следующая попытка HID recovery через " + (delay / 1000L) + " с: " + reason + ".");
     }
 
     private void terminateGattForPairingRecovery() {
-        handler.removeCallbacks(phaseTimeoutTask);
-        handler.removeCallbacks(readTimeoutTask);
-        readInFlight = false;
-        BluetoothGatt old = gatt;
-        gatt = null;
-        batteryCharacteristic = null;
-        connectionInProgress = false;
-        if (old != null) {
-            try {
-                old.disconnect();
-                log("GATT disconnect() отправлен перед очисткой сопряжения.");
-            } catch (Exception e) {
-                log("GATT disconnect() завершился ошибкой: " + e);
+        // Detach only our battery-monitor GATT client. Do not disconnect the shared
+        // LE ACL: Android HID Host / AtvRemote may still be using the same link.
+        closeGattClientOnly();
+        log("Собственный GATT-клиент закрыт без disconnect(); общее BLE-соединение HID не трогаю.");
+    }
+
+    private void requestHidHostConnect(BluetoothDevice remote) {
+        if (!pairingRecoveryActive || remote == null || hidHostProxyPending) return;
+        try {
+            BluetoothManager manager = getSystemService(BluetoothManager.class);
+            BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+            if (adapter == null || !adapter.isEnabled()) {
+                log("HID Host connect отложен: Bluetooth adapter недоступен.");
+                return;
             }
-            try {
-                old.close();
-                log("Старый GATT-клиент закрыт.");
-            } catch (Exception e) {
-                log("Ошибка закрытия старого GATT-клиента: " + e);
-            }
+
+            hidHostProxyPending = true;
+            boolean requested = adapter.getProfileProxy(this, new BluetoothProfile.ServiceListener() {
+                @Override public void onServiceConnected(int profile, BluetoothProfile proxy) {
+                    handler.post(() -> {
+                        try {
+                            int state = proxy.getConnectionState(remote);
+                            if (state == BluetoothProfile.STATE_CONNECTED) {
+                                log("HID Host уже сообщает STATE_CONNECTED; ожидаю регистрацию устройства в InputManager.");
+                                scheduleHidStateCheck("HID Host already connected", 500L);
+                            } else if (state == BluetoothProfile.STATE_CONNECTING ||
+                                    state == BluetoothProfile.STATE_DISCONNECTING) {
+                                log("HID Host уже выполняет переход состояния (state=" + state + "); второй connect не отправляю.");
+                            } else {
+                                Method connect = proxy.getClass().getMethod(
+                                        "connect", BluetoothDevice.class);
+                                Object result = connect.invoke(proxy, remote);
+                                log("Запрошен штатный HID Host connect(" + remote.getAddress() +
+                                        "), state=" + state + ", result=" + result + ".");
+                            }
+                        } catch (Exception e) {
+                            log("Не удалось запросить HID Host connect: " +
+                                    e.getClass().getSimpleName() +
+                                    (e.getMessage() == null ? "" : " — " + e.getMessage()));
+                        } finally {
+                            hidHostProxyPending = false;
+                            try { adapter.closeProfileProxy(profile, proxy); }
+                            catch (Exception e) { log("Ошибка закрытия HID Host proxy: " + e); }
+                        }
+                    });
+                }
+
+                @Override public void onServiceDisconnected(int profile) {
+                    hidHostProxyPending = false;
+                    log("HID Host profile service отключился во время запроса connect.");
+                }
+            }, HID_HOST_PROFILE);
+            log("Запрос HID Host profile proxy для подключения: " + requested + ".");
+            if (!requested) hidHostProxyPending = false;
+        } catch (SecurityException e) {
+            hidHostProxyPending = false;
+            log("Нет доступа к HID Host profile connect: " + e);
+        } catch (Exception e) {
+            hidHostProxyPending = false;
+            log("Ошибка запроса HID Host profile connect: " + e);
         }
     }
 
@@ -1421,7 +1492,9 @@ public final class KeepAliveService extends Service {
         handler.removeCallbacks(pairingCleanupTimeoutTask);
         handler.removeCallbacks(pairingPostBondTask);
         pairingCleanupAttempts = 0;
-        log("HID стабилен 10 секунд: цикл повторного сопряжения завершён успешно.");
+        log("HID стабилен " + (HID_CONNECTED_STABLE_MS / 1000L) +
+                " секунд: цикл восстановления завершён успешно.");
+        hidReconnectAttemptCount = 0;
         gattAttempted = false;
         handler.removeCallbacks(initialConnectTask);
         handler.postDelayed(initialConnectTask, 1500L);
