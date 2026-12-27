@@ -24,6 +24,7 @@ declare -A EXPECTED=(
   ["system/stack/include/hci_error_code.h"]="af6c35281775489882c5060b11b7c9362cc67735"
   ["system/stack/test/stack_include_test.cc"]="8ea07a76563cedab87012466e8cb8022120de472"
   ["system/gd/hci/acl_manager/le_impl.h"]="946c8e698925e79e4c3adbf490ff10a9426869d4"
+  ["system/stack/btm/btm_ble_sec.cc"]="3a3928fcffda3b8fe193a21d52510a1d2cc17a56"
 )
 
 for rel in "${!EXPECTED[@]}"; do
