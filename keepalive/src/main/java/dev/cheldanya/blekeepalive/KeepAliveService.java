@@ -93,7 +93,7 @@ public final class KeepAliveService extends Service {
     private static final int REMOTE_VENDOR_ID = 0x054c;
     private static final int REMOTE_PRODUCT_ID = 0x0c99;
     private static final long HID_DISCONNECT_GRACE_MS = 2500L;
-    private static final long HID_CONNECTED_STABLE_MS = 10_000L;
+    private static final long HID_CONNECTED_STABLE_MS = 5_000L;
     private static final long PAIRING_BOND_TIMEOUT_MS = 60_000L;
     private static final long PAIRING_POST_BOND_HID_WAIT_MS = 12_000L;
     private static final long PAIRING_RETRY_BASE_MS = 5_000L;
@@ -1536,25 +1536,25 @@ public final class KeepAliveService extends Service {
                 }
             }
         }
-        if (right < left || bottom < top) { left = 0; top = 0; right = width - 1; bottom = height - 1; }
+        if (right < left || bottom < top) {
+            left = 0; top = 0; right = width - 1; bottom = height - 1;
+        }
         int outWidth = right - left + 1, outHeight = bottom - top + 1;
         int[] outputPixels = new int[outWidth * outHeight];
-        final int bgR = 4, bgG = 76, bgB = 112;
         for (int y = 0; y < outHeight; y++) {
             for (int x = 0; x < outWidth; x++) {
                 int pixel = pixels[(top + y) * width + left + x];
-                int alpha = Math.min(255, Color.alpha(pixel) * 3 / 2);
-                int inverse = 255 - alpha;
-                int red = (Color.red(pixel) * alpha + bgR * inverse) / 255;
-                int green = (Color.green(pixel) * alpha + bgG * inverse) / 255;
-                int blue = (Color.blue(pixel) * alpha + bgB * inverse) / 255;
-                outputPixels[y * outWidth + x] = Color.rgb(red, green, blue);
+                // Keep genuinely empty pixels transparent; make every visible pixel fully opaque.
+                outputPixels[y * outWidth + x] = Color.alpha(pixel) > 8
+                        ? Color.rgb(Color.red(pixel), Color.green(pixel), Color.blue(pixel))
+                        : Color.TRANSPARENT;
             }
         }
         Bitmap output = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888);
         output.setPixels(outputPixels, 0, outWidth, 0, 0, outWidth, outHeight);
         source.recycle();
-        log("Иллюстрация сделана непрозрачной и обрезана по видимым границам: " + outWidth + "x" + outHeight + ".");
+        log("Иллюстрация обрезана по видимому содержимому; видимые пиксели непрозрачные, пустые области прозрачные: " +
+                outWidth + "x" + outHeight + ".");
         return output;
     }
 
