@@ -81,7 +81,7 @@ build script clones the matching
 From the root of the synced Android source tree:
 
 ```sh
-git clone --depth 1 --branch android-14-fluoride-gatt-tolerance \\
+git clone --depth 1 --branch android-14-fluoride-gatt-tolerance \
   https://github.com/cheldanya/BLE-RC-Tool.git /tmp/BLE-RC-Tool
 bash /tmp/BLE-RC-Tool/patches/lineage-21.0-fluoride/build-fluoride.sh
 ```
