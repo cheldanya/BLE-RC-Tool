@@ -63,7 +63,22 @@ The build script verifies these exact Git blob IDs before applying the patch:
 A full Android source tree is required; the Bluetooth Git repository alone
 cannot build the APEX because Soong dependencies come from the rest of AOSP.
 
-From the root of the synced LineageOS-TV-x86 Android source tree:
+Create the full Android source tree from the manifest used by the TV build:
+
+```sh
+repo init -u https://github.com/LineageOS-TV-x86/android -b lineage-21.0
+repo sync -c -j4
+```
+
+The manifest points `packages/modules/Bluetooth` at the official
+`LineageOS/android_packages_modules_Bluetooth` repository. All seven source
+files guarded by this patch were checked against that exact project and their
+blob IDs match. The manifest does not list the TV product device tree, so the
+build script clones the matching
+`LineageOS-TV-x86/android_device_generic_x86_64_tv` branch into
+`device/generic/x86_64_tv` when it is absent.
+
+From the root of the synced Android source tree:
 
 ```sh
 git clone https://github.com/cheldanya/BLE-RC-Tool.git /tmp/BLE-RC-Tool
