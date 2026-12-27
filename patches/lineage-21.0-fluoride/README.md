@@ -1,59 +1,87 @@
-# Fluoride GATT characteristic-discovery tolerance (LineageOS 21)
+# Fluoride GATT tolerance and MIC diagnostics (LineageOS 21)
 
-Target: **Android 14 / LineageOS 21**, branch `lineage-21.0`.
+Target: **Android 14 / LineageOS 21**, source branch `lineage-21.0`.
 
-The patch is based on the exact sources in
+The patch targets the exact sources in
 [`LineageOS-TV-x86/android_packages_modules_Bluetooth`](https://github.com/LineageOS-TV-x86/android_packages_modules_Bluetooth/tree/lineage-21.0).
-The checked source blob IDs are:
 
-- `system/stack/gatt/gatt_cl.cc`: `f273f626549b487aac649497db6dca06a1501f19`
-- `system/bta/gatt/database_builder.cc`: `34e63056179f653b5484eae21c7b988ddf33dfc6`
-- `system/bta/test/gatt/database_builder_test.cc`: `05ec747af4fdb5aa384679961d71dcd48b2e91c0`
+## Changes
 
-## Behaviour
+### GATT characteristic discovery
 
 - Tolerance is scoped strictly to `GATT_DISC_CHAR`; service discovery, descriptors,
   ordinary reads and other ATT paths retain their existing handling.
 - Accepts the two legal characteristic declaration entry widths: 7 bytes for
   16-bit UUIDs and 21 bytes for 128-bit UUIDs, including the ATT handle.
 - Processes only complete records and ignores an incomplete trailing fragment.
-- Skips invalid, out-of-range and non-monotonic declaration handles, malformed
-  value handles, and unsupported UUID encodings.
+- Skips out-of-range and non-monotonic declarations, malformed value handles,
+  and unsupported UUID encodings.
 - Tracks the last in-range declaration handle scanned, not merely the last
-  fully accepted record. This allows discovery to move past a malformed record
-  body rather than requesting the same bad tail again.
+  fully accepted record, to avoid retrying a malformed record body.
 - Rejects malformed entries in `DatabaseBuilder` before they enter the cached
-  database; a characteristic value handle must immediately follow its
-  declaration and remain inside the service range.
-- Adds a native `DatabaseBuilderTest` covering invalid, non-adjacent and
-  out-of-service value handles.
+  database.
+- Adds `DatabaseBuilderTest.MalformedCharacteristicHandlesAreIgnored`.
 
-## Apply
+### HCI MIC failure diagnostics
 
-From the LineageOS source tree:
+- Adds the missing `HCI_ERR_MIC_FAILURE = 0x3D` enum value.
+- Adds its symbolic text mapping so logs report `HCI_ERR_MIC_FAILURE` instead
+  of `UNKNOWN[0x3d]`.
+- Adds a native unit test for raw-code conversion and text formatting.
+
+**This is diagnostic correctness, not a cryptographic MIC repair.** BLE link
+encryption and packet MIC verification are performed by the controller. When
+the controller reports MIC failure, Fluoride cannot reconstruct the failed
+packet's MIC or make that encrypted connection valid by retrying GATT. The
+root cause may be mismatched/stale LTK material, peer firmware behaviour, or
+controller/transport instability. Automatically deleting the bond or forcing
+re-pairing is deliberately not enabled: it can destroy a working bond and
+cause pairing prompts without proving that the key is the cause.
+
+## Source revision guard
+
+The build script verifies these exact Git blob IDs before applying the patch:
+
+- `system/stack/gatt/gatt_cl.cc`: `f273f626549b487aac649497db6dca06a1501f19`
+- `system/bta/gatt/database_builder.cc`: `34e63056179f653b5484eae21c7b988ddf33dfc6`
+- `system/bta/test/gatt/database_builder_test.cc`: `05ec747af4fdb5aa384679961d71dcd48b2e91c0`
+- `system/stack/include/hci_error_code.h`: `af6c35281775489882c5060b11b7c9362cc67735`
+- `system/stack/test/stack_include_test.cc`: `8ea07a76563cedab87012466e8cb8022120de472`
+
+## Build
+
+A full Android source tree is required; the Bluetooth Git repository alone
+cannot build the APEX because Soong dependencies come from the rest of AOSP.
+
+From the root of the synced LineageOS-TV-x86 Android source tree:
 
 ```sh
-cd packages/modules/Bluetooth
-git apply --check /path/to/0001-fluoride-tolerate-malformed-characteristic-discovery.patch
-git apply /path/to/0001-fluoride-tolerate-malformed-characteristic-discovery.patch
+git clone https://github.com/cheldanya/BLE-RC-Tool.git /tmp/BLE-RC-Tool
+bash /tmp/BLE-RC-Tool/patches/lineage-21.0-fluoride/build-fluoride.sh
 ```
 
-Do not apply blindly to a different Android/Lineage branch.
+The script verifies source blob IDs, checks and applies the patch, selects
+`lineage_x86_64_tv-userdebug`, builds `com.android.btservices`,
+`net_test_bta_gatt`, and `net_test_stack_btm`, then runs the two focused
+host test targets through `atest`.
+
+Override `ANDROID_BUILD_TOP`, `LUNCH_TARGET`, or `JOBS` if needed. The script
+expects a clean, matching Bluetooth module checkout.
 
 ## Validation status
 
-**Passed:** the patch was successfully checked against the matching
-`lineage-21.0` source by the repository's GitHub Actions workflow:
-`git apply --check`, `git apply`, and `git diff --check` all passed.
+- The earlier GATT-only patch passed GitHub Actions `git apply --check`,
+  application, and `git diff --check`.
+- The expanded patch (including MIC diagnostics) has **not yet** passed CI
+  apply-check, C++ compilation, or native tests.
+- No Bluetooth APEX has been built or installed yet.
 
-**Still outstanding:** compile Fluoride in a complete LineageOS build tree and
-run the native GATT and DatabaseBuilder test targets. Those checks have not
-been run yet, so the patch is not marked build-verified.
+After a successful build, inspect HCI snoop on the TV. Determine whether the
+`0x3D` is received as the controller's LE disconnection reason, whether an
+LE Long Term Key Request occurred before encryption, and whether encryption
+was enabled successfully before the failure. Compare the LTK request's
+EDIV/Rand with the stored bond metadata without printing or exporting key
+material.
 
-After a successful build, inspect HCI snoop on the TV to confirm discovery
-reaches HID `0x1812`, Battery `0x180F`, and the Sony vendor service. Compare
-the resulting handles with the remote's actual ATT responses.
-
-This patch does **not** fix link-layer MIC failure (`0x3D`) or connection
-timeout (`0x08`), and it does not keep a BLE connection alive. It only
-addresses malformed characteristic-discovery responses.
+This patch does not keep a BLE connection alive and does not claim to fix
+controller-level MIC verification.
