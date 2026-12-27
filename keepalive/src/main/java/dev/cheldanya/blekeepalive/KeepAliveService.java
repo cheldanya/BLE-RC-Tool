@@ -207,7 +207,8 @@ public final class KeepAliveService extends Service {
             } else {
                 log("HID всё ещё отсутствует; экран сопряжения уже открыт.");
             }
-            if (pairingRecoveryRequested && !pairingRecoveryActive) {
+            if (!pairingRecoveryActive) {
+                pairingRecoveryRequested = true;
                 beginPairingRecovery();
             }
         }
