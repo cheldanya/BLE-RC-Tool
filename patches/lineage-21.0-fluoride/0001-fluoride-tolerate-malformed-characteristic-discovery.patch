@@ -11,20 +11,16 @@ diff --git a/system/stack/gatt/gatt_cl.cc b/system/stack/gatt/gatt_cl.cc
 +      p_clcb->op_subtype == GATT_DISC_CHAR;
 +  const uint16_t discovery_start_handle = p_clcb->s_handle;
 +  const uint16_t discovery_end_handle = p_clcb->e_handle;
-+  uint16_t last_valid_characteristic_handle = 0;
++  uint16_t last_scanned_characteristic_handle = 0;
  
    /* discovery procedure and no callback function registered */
    if (((!p_clcb->p_reg) || (!p_clcb->p_reg->app_cb.p_disc_res_cb)) &&
        (p_clcb->operation == GATTC_OPTYPE_DISCOVERY))
-@@ -825,17 +831,48 @@
+@@ -825,17 +831,44 @@
      gatt_end_operation(p_clcb, GATT_ERROR, NULL);
      return;
    }
  
-+  /* Characteristic declarations have a fixed-size attribute record: 7 bytes
-+   * for a 16-bit UUID or 21 bytes for a 128-bit UUID (including the handle).
-+   * Reject unknown widths, but tolerate a trailing incomplete record.
-+   */
 +  if (is_characteristic_discovery && value_len != 7 && value_len != 21) {
 +    log::warn("Invalid characteristic discovery record size: {}", value_len);
 +    gatt_end_operation(p_clcb, GATT_INVALID_PDU, NULL);
@@ -65,20 +61,33 @@ diff --git a/system/stack/gatt/gatt_cl.cc b/system/stack/gatt/gatt_cl.cc
        return;
      }
  
-@@ -930,19 +967,53 @@
+@@ -930,14 +963,56 @@
          return;
        }
        STREAM_TO_UINT8(record_value.dclr_value.char_prop, p);
        STREAM_TO_UINT16(record_value.dclr_value.val_handle, p);
+-      if (!GATT_HANDLE_IS_VALID(record_value.dclr_value.val_handle)) {
 +
 +      if (is_characteristic_discovery) {
++        if (handle < discovery_start_handle || handle > discovery_end_handle ||
++            (last_scanned_characteristic_handle != 0 &&
++             handle <= last_scanned_characteristic_handle)) {
++          log::warn(
++              "Skipping out-of-range or non-monotonic characteristic handle "
++              "0x{:04x} (range 0x{:04x}-0x{:04x}, previous 0x{:04x})",
++              handle, discovery_start_handle, discovery_end_handle,
++              last_scanned_characteristic_handle);
++          p += (value_len - 3);
++          len -= (value_len + handle_len);
++          continue;
++        }
++        // Advance past malformed declaration bodies too, so a bad trailing
++        // record is not requested again on the next ATT discovery page.
++        last_scanned_characteristic_handle = handle;
++
 +        const uint32_t expected_value_handle =
 +            static_cast<uint32_t>(handle) + 1;
-+        if (!GATT_HANDLE_IS_VALID(handle) ||
-+            handle < discovery_start_handle || handle > discovery_end_handle ||
-+            (last_valid_characteristic_handle != 0 &&
-+             handle <= last_valid_characteristic_handle) ||
-+            !GATT_HANDLE_IS_VALID(record_value.dclr_value.val_handle) ||
++        if (!GATT_HANDLE_IS_VALID(record_value.dclr_value.val_handle) ||
 +            static_cast<uint32_t>(record_value.dclr_value.val_handle) !=
 +                expected_value_handle ||
 +            record_value.dclr_value.val_handle > discovery_end_handle) {
@@ -92,7 +101,6 @@ diff --git a/system/stack/gatt/gatt_cl.cc b/system/stack/gatt/gatt_cl.cc
 +          continue;
 +        }
 +      } else if (!GATT_HANDLE_IS_VALID(record_value.dclr_value.val_handle)) {
--      if (!GATT_HANDLE_IS_VALID(record_value.dclr_value.val_handle)) {
          gatt_end_operation(p_clcb, GATT_INVALID_HANDLE, NULL);
          return;
        }
@@ -111,36 +119,26 @@ diff --git a/system/stack/gatt/gatt_cl.cc b/system/stack/gatt/gatt_cl.cc
          /* invalid format, and skip the result */
          return;
        }
- 
-+      if (is_characteristic_discovery) {
-+        last_valid_characteristic_handle = handle;
-+      }
-+
-       /* UUID not matching */
-       if (!p_clcb->uuid.IsEmpty() &&
-           !record_value.dclr_value.char_uuid.IsEmpty() &&
-           record_value.dclr_value.char_uuid != p_clcb->uuid) {
-@@ -973,9 +1044,18 @@
+@@ -973,9 +1048,18 @@
            p_clcb->conn_id, static_cast<tGATT_DISC_TYPE>(p_clcb->op_subtype),
            &result);
    }
  
+-  p_clcb->s_handle = (handle == 0) ? 0 : (handle + 1);
 +  if (is_characteristic_discovery) {
-+    if (last_valid_characteristic_handle == 0) {
-+      log::warn("Characteristic discovery returned no valid declarations");
++    if (last_scanned_characteristic_handle == 0) {
++      log::warn("Characteristic discovery made no forward progress");
 +      gatt_end_operation(p_clcb, GATT_INVALID_PDU, NULL);
 +      return;
 +    }
-+    p_clcb->s_handle = last_valid_characteristic_handle + 1;
++    p_clcb->s_handle = last_scanned_characteristic_handle + 1;
 +  } else {
 +    p_clcb->s_handle = (handle == 0) ? 0 : (handle + 1);
 +  }
--  p_clcb->s_handle = (handle == 0) ? 0 : (handle + 1);
  
    if (p_clcb->operation == GATTC_OPTYPE_DISCOVERY) {
      /* initiate another request */
      gatt_act_discovery(p_clcb);
-
 diff --git a/system/bta/gatt/database_builder.cc b/system/bta/gatt/database_builder.cc
 --- a/system/bta/gatt/database_builder.cc
 +++ b/system/bta/gatt/database_builder.cc
@@ -149,42 +147,42 @@ diff --git a/system/bta/gatt/database_builder.cc b/system/bta/gatt/database_buil
      return;
    }
  
-+  /* The declaration belongs to this service, and its value handle must
-+   * follow the declaration while remaining inside the service range. Do not
-+   * retain malformed entries: descriptor range calculation relies on these
-+   * handles being ordered and bounded.
-+   */
-+  if (handle == 0 || value_handle == 0 || value_handle <= handle ||
-+      value_handle > service->end_handle) {
 -  if (service->end_handle < value_handle)
++  // A characteristic value immediately follows its declaration in the
++  // attribute table. Reject malformed handles before descriptor ranges are
++  // derived from the cached database.
++  if (handle == 0 ||
++      static_cast<uint32_t>(value_handle) !=
++          static_cast<uint32_t>(handle) + 1 ||
++      value_handle > service->end_handle) {
      log::warn(
+-        "Remote device violates spec: value_handle={} is after service "
+-        "end_handle={}",
+-        loghex(value_handle), loghex(service->end_handle));
 +        "Ignoring malformed characteristic declaration={} value={} "
 +        "service_end={}",
 +        loghex(handle), loghex(value_handle), loghex(service->end_handle));
 +    return;
 +  }
--        "Remote device violates spec: value_handle={} is after service "
--        "end_handle={}",
--        loghex(value_handle), loghex(service->end_handle));
  
    service->characteristics.emplace_back(Characteristic{
        .declaration_handle = handle,
        .uuid = uuid,
-
 diff --git a/system/bta/test/gatt/database_builder_test.cc b/system/bta/test/gatt/database_builder_test.cc
 --- a/system/bta/test/gatt/database_builder_test.cc
 +++ b/system/bta/test/gatt/database_builder_test.cc
-@@ -98,8 +98,22 @@
+@@ -98,8 +98,23 @@
              SERVICE_1_CHAR_1_DESC_1_UUID);
    ASSERT_EQ(service->characteristics[0].descriptors[0].handle, 0x0004);
  }
  
-+/* Malformed characteristic handles must not enter the cached database. */
++/* Malformed declarations must not enter the cached database. */
 +TEST(DatabaseBuilderTest, MalformedCharacteristicHandlesAreIgnored) {
 +  DatabaseBuilder builder;
 +
 +  builder.AddService(0x0001, 0x000f, SERVICE_1_UUID, true);
 +  builder.AddCharacteristic(0x0002, 0x0001, SERVICE_1_CHAR_1_UUID, 0x02);
++  builder.AddCharacteristic(0x0006, 0x0008, SERVICE_1_CHAR_1_UUID, 0x02);
 +  builder.AddCharacteristic(0x000e, 0x0010, SERVICE_1_CHAR_1_UUID, 0x02);
 +
 +  Database result = builder.Build();
