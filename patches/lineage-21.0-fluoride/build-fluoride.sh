@@ -5,14 +5,27 @@ set -Eeuo pipefail
 # LineageOS 21 Android source tree.
 ROOT="${ANDROID_BUILD_TOP:-$(pwd)}"
 BT_DIR="$ROOT/packages/modules/Bluetooth"
+DEVICE_DIR="$ROOT/device/generic/x86_64_tv"
 PATCH_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/0001-fluoride-tolerate-malformed-characteristic-discovery.patch"
 LUNCH_TARGET="${LUNCH_TARGET:-lineage_x86_64_tv-userdebug}"
 JOBS="${JOBS:-$(nproc)}"
 
-if [[ ! -f "$ROOT/build/envsetup.sh" || ! -d "$BT_DIR/.git" ]]; then
+if [[ ! -f "$ROOT/build/envsetup.sh" || ! -e "$BT_DIR/.git" ]]; then
   echo "ERROR: run from the Android source root or set ANDROID_BUILD_TOP." >&2
   echo "Expected: $ROOT/build/envsetup.sh and $BT_DIR/.git" >&2
   exit 2
+fi
+
+# The TV product tree is not listed as a project in this manifest branch.
+# Add the matching LineageOS-TV-x86 device tree if it is not already present.
+if [[ ! -f "$DEVICE_DIR/lineage_x86_64_tv.mk" ]]; then
+  if [[ -e "$DEVICE_DIR" ]]; then
+    echo "ERROR: $DEVICE_DIR exists but does not contain lineage_x86_64_tv.mk." >&2
+    exit 4
+  fi
+  git clone --depth 1 --branch lineage-21.0 \
+    https://github.com/LineageOS-TV-x86/android_device_generic_x86_64_tv.git \
+    "$DEVICE_DIR"
 fi
 
 # Refuse to patch an unexpected revision. These are Git blob IDs from the
