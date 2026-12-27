@@ -918,12 +918,12 @@ public final class KeepAliveService extends Service {
         }
         String timestamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
                 .format(new Date());
-        String content = "Sony VRC 001 HID Report Map\\n" +
-                "Captured: " + timestamp + "\\n" +
-                "Remote: " + REMOTE_MAC + "\\n" +
-                "Characteristic: 0x2A4B\\n" +
-                "Length: " + map.length + " bytes\\n" +
-                "HEX:\\n" + hex + "\\n";
+        String content = "Sony VRC 001 HID Report Map\n" +
+                "Captured: " + timestamp + "\n" +
+                "Remote: " + REMOTE_MAC + "\n" +
+                "Characteristic: 0x2A4B\n" +
+                "Length: " + map.length + " bytes\n" +
+                "HEX:\n" + hex + "\n";
         saveHidReportMapText(content);
         try {
             File raw = new File(getFilesDir(), "hid-report-map.bin");
