@@ -42,7 +42,7 @@ Do not apply blindly to a different Android/Lineage branch.
 
 ## Validation status
 
-<status> The patch was successfully checked against the matching
+**Passed:** the patch was successfully checked against the matching
 `lineage-21.0` source by the repository's GitHub Actions workflow:
 `git apply --check`, `git apply`, and `git diff --check` all passed.
 
