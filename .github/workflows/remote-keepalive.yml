@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - remote-keepalive-prototype
+      - android-14-fluoride-gatt-tolerance
     paths:
       - "keepalive/**"
       - "magisk-module/**"
