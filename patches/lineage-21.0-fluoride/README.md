@@ -3,7 +3,7 @@
 Target: **Android 14 / LineageOS 21**, source branch `lineage-21.0`.
 
 The patch targets the exact sources in
-[`LineageOS-TV-x86/android_packages_modules_Bluetooth`](https://github.com/LineageOS-TV-x86/android_packages_modules_Bluetooth/tree/lineage-21.0).
+[`LineageOS/android_packages_modules_Bluetooth`](https://github.com/LineageOS/android_packages_modules_Bluetooth/tree/lineage-21.0).
 
 ## Changes
 
