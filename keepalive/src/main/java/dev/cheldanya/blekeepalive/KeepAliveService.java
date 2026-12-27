@@ -147,6 +147,12 @@ public final class KeepAliveService extends Service {
     private int hidReconnectAttemptCount = 0;
     private boolean hidHostProxyPending = false;
     private static final int HID_HOST_PROFILE = 4; // BluetoothProfile.INPUT_DEVICE / HID_HOST
+    private final Runnable hidHostProxyTimeoutTask = () -> {
+        if (hidHostProxyPending) {
+            hidHostProxyPending = false;
+            log("Тайм-аут ожидания HID Host profile proxy; повторю запрос позже, bond сохраняю.");
+        }
+    };
 
     private final Runnable pairingRetryTask = this::preparePairingAttempt;
     private final Runnable pairingBondTimeoutTask = this::handlePairingBondTimeout;
@@ -1296,6 +1302,8 @@ public final class KeepAliveService extends Service {
     private void terminateGattForPairingRecovery() {
         // Detach only our battery-monitor GATT client. Do not disconnect the shared
         // LE ACL: Android HID Host / AtvRemote may still be using the same link.
+        batteryCharacteristic = null;
+        readInFlight = false;
         closeGattClientOnly();
         log("Собственный GATT-клиент закрыт без disconnect(); общее BLE-соединение HID не трогаю.");
     }
@@ -1311,9 +1319,12 @@ public final class KeepAliveService extends Service {
             }
 
             hidHostProxyPending = true;
+            handler.removeCallbacks(hidHostProxyTimeoutTask);
+            handler.postDelayed(hidHostProxyTimeoutTask, 8000L);
             boolean requested = adapter.getProfileProxy(this, new BluetoothProfile.ServiceListener() {
                 @Override public void onServiceConnected(int profile, BluetoothProfile proxy) {
                     handler.post(() -> {
+                        handler.removeCallbacks(hidHostProxyTimeoutTask);
                         try {
                             int state = proxy.getConnectionState(remote);
                             if (state == BluetoothProfile.STATE_CONNECTED) {
@@ -1335,6 +1346,7 @@ public final class KeepAliveService extends Service {
                                     (e.getMessage() == null ? "" : " — " + e.getMessage()));
                         } finally {
                             hidHostProxyPending = false;
+                            handler.removeCallbacks(hidHostProxyTimeoutTask);
                             try { adapter.closeProfileProxy(profile, proxy); }
                             catch (Exception e) { log("Ошибка закрытия HID Host proxy: " + e); }
                         }
@@ -1343,16 +1355,22 @@ public final class KeepAliveService extends Service {
 
                 @Override public void onServiceDisconnected(int profile) {
                     hidHostProxyPending = false;
+                    handler.removeCallbacks(hidHostProxyTimeoutTask);
                     log("HID Host profile service отключился во время запроса connect.");
                 }
             }, HID_HOST_PROFILE);
             log("Запрос HID Host profile proxy для подключения: " + requested + ".");
-            if (!requested) hidHostProxyPending = false;
+            if (!requested) {
+                hidHostProxyPending = false;
+                handler.removeCallbacks(hidHostProxyTimeoutTask);
+            }
         } catch (SecurityException e) {
             hidHostProxyPending = false;
+            handler.removeCallbacks(hidHostProxyTimeoutTask);
             log("Нет доступа к HID Host profile connect: " + e);
         } catch (Exception e) {
             hidHostProxyPending = false;
+            handler.removeCallbacks(hidHostProxyTimeoutTask);
             log("Ошибка запроса HID Host profile connect: " + e);
         }
     }
