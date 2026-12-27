@@ -95,7 +95,7 @@ public final class KeepAliveService extends Service {
     private static final long HID_DISCONNECT_GRACE_MS = 2500L;
     private static final long HID_CONNECTED_STABLE_MS = 10_000L;
     private static final long PAIRING_BOND_TIMEOUT_MS = 60_000L;
-    private static final long PAIRING_POST_BOND_HID_WAIT_MS = 30_000L;
+    private static final long PAIRING_POST_BOND_HID_WAIT_MS = 12_000L;
     private static final long PAIRING_RETRY_BASE_MS = 5_000L;
     private static final long PAIRING_RETRY_MAX_MS = 30_000L;
     private static final String PREF_PAIRING_REMOTE_MAC = "pairing_remote_mac";
@@ -135,6 +135,7 @@ public final class KeepAliveService extends Service {
     private boolean pairingRecoveryActive = false;
     private boolean pairingRemovalPending = false;
     private boolean pairingAttemptInFlight = false;
+    private int pairingCleanupAttempts = 0;
     private BluetoothLeScanner pairingScanner;
     private ScanCallback pairingScanCallback;
     private final Set<String> pairingScanSeen = new HashSet<>();
@@ -146,6 +147,7 @@ public final class KeepAliveService extends Service {
 
     private final Runnable pairingRetryTask = this::preparePairingAttempt;
     private final Runnable pairingBondTimeoutTask = this::handlePairingBondTimeout;
+    private final Runnable pairingCleanupTimeoutTask = this::handlePairingCleanupTimeout;
     private final Runnable pairingPostBondTask = this::verifyHidAfterBond;
 
     private final Runnable hidConnectedStableTask = () -> {
@@ -949,8 +951,13 @@ public final class KeepAliveService extends Service {
         pairingAttemptInFlight = false;
         gattAttempted = false;
         handler.removeCallbacks(initialConnectTask);
-        closeGattClientOnly();
-        log("Запущен автоматический цикл BLE re-bond. Повторять буду до стабильного HID VID:PID 054c:0c99.");
+        terminateGattForPairingRecovery();
+        pairingCleanupAttempts = 0;
+        log("Запущен цикл восстановления: HID отсутствует, сначала полностью разрываю старое GATT/bond-состояние, затем сканирую и сопрягаю пульт заново.");
+        BluetoothDevice staleRemote = getPairingRemote();
+        if (staleRemote != null && requestPairingTeardown(staleRemote, "HID отсутствует при старте восстановления")) {
+            return;
+        }
         preparePairingAttempt();
     }
 
@@ -1045,9 +1052,7 @@ public final class KeepAliveService extends Service {
         boolean hasManufacturerData = record != null &&
                 record.getManufacturerSpecificData() != null &&
                 record.getManufacturerSpecificData().size() > 0;
-        if (pairingScanSeen.add(key) &&
-                (deviceName != null || hasManufacturerData ||
-                        REMOTE_MAC.equalsIgnoreCase(address))) {
+        if (pairingScanSeen.add(key) && pairingScanSeen.size() <= 80) {
             log("BLE найден: name=" + deviceName + ", address=" + address +
                     ", RSSI=" + result.getRssi() + ", adv=" +
                     describePairingAdvertisement(record) + ".");
@@ -1060,15 +1065,11 @@ public final class KeepAliveService extends Service {
         try {
             int state = device.getBondState();
             if (state == BluetoothDevice.BOND_BONDED) {
-                log("Найденный адрес уже BOND_BONDED; bond не удаляю, ожидаю HID.");
-                pairingAttemptInFlight = false;
-                scheduleHidStateCheck("Sony remote already bonded", 500L);
-                schedulePairingRetry("пульт уже сопряжён, проверяю повторное обнаружение");
+                log("Найденный адрес всё ещё имеет старый bond без HID; принудительно удаляю bond перед новой привязкой.");
+                requestPairingTeardown(device, "сканирование обнаружило старый сопряжённый адрес без HID");
             } else if (state == BluetoothDevice.BOND_BONDING) {
-                log("Найденный адрес уже BOND_BONDING; жду результат текущего сопряжения.");
-                pairingAttemptInFlight = true;
-                handler.removeCallbacks(pairingBondTimeoutTask);
-                handler.postDelayed(pairingBondTimeoutTask, PAIRING_BOND_TIMEOUT_MS);
+                log("Найденный адрес завис в BOND_BONDING без HID; отменяю старое сопряжение.");
+                requestPairingTeardown(device, "сканирование обнаружило зависший BOND_BONDING");
             } else {
                 startBondAttempt(device);
             }
@@ -1157,6 +1158,10 @@ public final class KeepAliveService extends Service {
 
     private void handlePairingBondState(int state) {
         if (!pairingRecoveryActive) return;
+        if (pairingRemovalPending && state != BluetoothDevice.BOND_NONE) {
+            log("Старое Bluetooth-состояние ещё очищается; новое сопряжение не запускаю.");
+            return;
+        }
         if (state == BluetoothDevice.BOND_BONDING) {
             pairingAttemptInFlight = true;
             handler.removeCallbacks(pairingRetryTask);
@@ -1168,12 +1173,11 @@ public final class KeepAliveService extends Service {
 
         if (state == BluetoothDevice.BOND_BONDED) {
             pairingAttemptInFlight = false;
-            pairingRemovalPending = false;
             handler.removeCallbacks(pairingBondTimeoutTask);
             handler.removeCallbacks(pairingRetryTask);
             handler.removeCallbacks(pairingPostBondTask);
             handler.postDelayed(pairingPostBondTask, PAIRING_POST_BOND_HID_WAIT_MS);
-            log("BOND_BONDED подтверждён; жду появления Android HID, не считаю одно сопряжение успехом.");
+            log("BOND_BONDED получен; жду HID до 12 секунд. Если HID не появится, разорву старую связь и перепривяжу пульт.");
             return;
         }
 
@@ -1182,9 +1186,11 @@ public final class KeepAliveService extends Service {
             pairingAttemptInFlight = false;
             if (pairingRemovalPending) {
                 pairingRemovalPending = false;
-                log("Старый/зависший bond очищен; запускаю новое сопряжение.");
+                pairingCleanupAttempts = 0;
+                handler.removeCallbacks(pairingCleanupTimeoutTask);
+                log("Старое Bluetooth-состояние полностью очищено (BOND_NONE); запускаю BLE-поиск для новой привязки.");
                 handler.removeCallbacks(pairingRetryTask);
-                handler.postDelayed(pairingRetryTask, 1200L);
+                handler.postDelayed(pairingRetryTask, 800L);
             } else {
                 log("Сопряжение завершилось без bond; поставлена следующая попытка.");
                 schedulePairingRetry("BOND_NONE после неудачной попытки");
@@ -1207,11 +1213,7 @@ public final class KeepAliveService extends Service {
                 handler.removeCallbacks(pairingPostBondTask);
                 handler.postDelayed(pairingPostBondTask, 1500L);
             } else if (state == BluetoothDevice.BOND_BONDING) {
-                pairingRemovalPending = true;
-                boolean canceled = invokeBondMethod(remote, "cancelBondProcess");
-                log("Тайм-аут bonding: cancelBondProcess=" + canceled +
-                        "; после очистки повторю createBond.");
-                schedulePairingRetry("отмена просроченного BOND_BONDING");
+                requestPairingTeardown(remote, "тайм-аут сопряжения, BOND_BONDING завис");
             } else {
                 pairingAttemptInFlight = false;
                 schedulePairingRetry("тайм-аут без BOND_BONDED");
@@ -1233,8 +1235,8 @@ public final class KeepAliveService extends Service {
             int state = remote.getBondState();
             if (state == BluetoothDevice.BOND_BONDED) {
                 pairingAttemptInFlight = false;
-                log("Bond сохранён, но HID за 30 секунд не появился; bond не удаляю. Повторно ищу пульт и жду HID.");
-                schedulePairingRetry("bond сохранён, HID пока не появился");
+                log("BOND_BONDED есть, но HID не появился за контрольный интервал; выполняю полный teardown и новую привязку.");
+                requestPairingTeardown(remote, "после BOND_BONDED Android HID не появился");
             } else if (state == BluetoothDevice.BOND_NONE) {
                 pairingAttemptInFlight = false;
                 schedulePairingRetry("bond исчез до появления HID");
@@ -1259,6 +1261,93 @@ public final class KeepAliveService extends Service {
         log("Следующая попытка bond через " + (delay / 1000L) + " с: " + reason + ".");
     }
 
+    private void terminateGattForPairingRecovery() {
+        handler.removeCallbacks(phaseTimeoutTask);
+        handler.removeCallbacks(readTimeoutTask);
+        readInFlight = false;
+        BluetoothGatt old = gatt;
+        gatt = null;
+        batteryCharacteristic = null;
+        connectionInProgress = false;
+        if (old != null) {
+            try {
+                old.disconnect();
+                log("GATT disconnect() отправлен перед очисткой сопряжения.");
+            } catch (Exception e) {
+                log("GATT disconnect() завершился ошибкой: " + e);
+            }
+            try {
+                old.close();
+                log("Старый GATT-клиент закрыт.");
+            } catch (Exception e) {
+                log("Ошибка закрытия старого GATT-клиента: " + e);
+            }
+        }
+    }
+
+    private boolean requestPairingTeardown(BluetoothDevice remote, String reason) {
+        if (!pairingRecoveryActive || remote == null) return false;
+        try {
+            int state = remote.getBondState();
+            if (state == BluetoothDevice.BOND_NONE) {
+                pairingRemovalPending = false;
+                handler.removeCallbacks(pairingCleanupTimeoutTask);
+                return false;
+            }
+            stopPairingScan();
+            pairingRemovalPending = true;
+            pairingAttemptInFlight = false;
+            handler.removeCallbacks(pairingRetryTask);
+            handler.removeCallbacks(pairingBondTimeoutTask);
+            handler.removeCallbacks(pairingPostBondTask);
+            handler.removeCallbacks(pairingCleanupTimeoutTask);
+            String operation = state == BluetoothDevice.BOND_BONDING
+                    ? "cancelBondProcess" : "removeBond";
+            boolean requested = invokeBondMethod(remote, operation);
+            log("Полный teardown старой записи (" + reason + "): " + operation +
+                    "=" + requested + ", address=" + remote.getAddress() +
+                    ", bondState=" + state + ".");
+            handler.postDelayed(pairingCleanupTimeoutTask, 4000L);
+            return true;
+        } catch (SecurityException e) {
+            log("Не удалось прочитать/очистить старую bond-запись: " + e);
+            pairingRemovalPending = true;
+            handler.postDelayed(pairingCleanupTimeoutTask, 4000L);
+            return true;
+        }
+    }
+
+    private void handlePairingCleanupTimeout() {
+        if (!pairingRecoveryActive || !pairingRemovalPending) return;
+        BluetoothDevice remote = getPairingRemote();
+        if (remote == null) {
+            handler.postDelayed(pairingCleanupTimeoutTask, 5000L);
+            return;
+        }
+        try {
+            int state = remote.getBondState();
+            if (state == BluetoothDevice.BOND_NONE) {
+                pairingRemovalPending = false;
+                pairingCleanupAttempts = 0;
+                log("Проверка teardown: bond удалён; перехожу к новому BLE-сканированию.");
+                handler.removeCallbacks(pairingRetryTask);
+                handler.postDelayed(pairingRetryTask, 800L);
+                return;
+            }
+            pairingCleanupAttempts++;
+            String operation = state == BluetoothDevice.BOND_BONDING
+                    ? "cancelBondProcess" : "removeBond";
+            boolean requested = invokeBondMethod(remote, operation);
+            log("Старая Bluetooth-запись ещё существует (state=" + state +
+                    "); повтор teardown #" + pairingCleanupAttempts + ": " +
+                    operation + "=" + requested + ".");
+            handler.postDelayed(pairingCleanupTimeoutTask, 5000L);
+        } catch (SecurityException e) {
+            log("Ошибка проверки завершения teardown: " + e);
+            handler.postDelayed(pairingCleanupTimeoutTask, 5000L);
+        }
+    }
+
     private boolean invokeBondMethod(BluetoothDevice remote, String methodName) {
         try {
             Method method = BluetoothDevice.class.getMethod(methodName);
@@ -1280,7 +1369,9 @@ public final class KeepAliveService extends Service {
         pairingAttemptInFlight = false;
         handler.removeCallbacks(pairingRetryTask);
         handler.removeCallbacks(pairingBondTimeoutTask);
+        handler.removeCallbacks(pairingCleanupTimeoutTask);
         handler.removeCallbacks(pairingPostBondTask);
+        pairingCleanupAttempts = 0;
         log("HID стабилен 10 секунд: цикл повторного сопряжения завершён успешно.");
         gattAttempted = false;
         handler.removeCallbacks(initialConnectTask);
@@ -1778,6 +1869,7 @@ public final class KeepAliveService extends Service {
 
     @Override public void onDestroy() {
         stopPairingScan();
+        handler.removeCallbacks(pairingCleanupTimeoutTask);
         pairingRecoveryActive = false;
         pairingRecoveryRequested = false;
         handler.removeCallbacksAndMessages(null);

@@ -1,7 +1,7 @@
 id=sony_ble_keepalive
 name=Sony BLE KeepAlive
-version=0.4.1
-versionCode=16
+version=0.4.2
+versionCode=17
 author=cheldanya
-description=Sony BLE scan-and-bond recovery for the Sony TV VRC 001 remote; opaque cropped pairing illustration, HID recovery and persistent GATT failure alert.
+description=Sony BLE stale-bond teardown, scan-and-rebond recovery for missing HID; opaque cropped pairing illustration and persistent GATT failure alert.
 minMagisk=26000
