@@ -81,7 +81,8 @@ build script clones the matching
 From the root of the synced Android source tree:
 
 ```sh
-git clone https://github.com/cheldanya/BLE-RC-Tool.git /tmp/BLE-RC-Tool
+git clone --depth 1 --branch android-14-fluoride-gatt-tolerance \\
+  https://github.com/cheldanya/BLE-RC-Tool.git /tmp/BLE-RC-Tool
 bash /tmp/BLE-RC-Tool/patches/lineage-21.0-fluoride/build-fluoride.sh
 ```
 
@@ -95,10 +96,11 @@ expects a clean, matching Bluetooth module checkout.
 
 ## Validation status
 
-- The earlier GATT-only patch passed GitHub Actions `git apply --check`,
-  application, and `git diff --check`.
-- The expanded patch (including MIC diagnostics) has **not yet** passed CI
-  apply-check, C++ compilation, or native tests.
+- The expanded seven-file patch passed GitHub Actions against the exact
+  `LineageOS/android_packages_modules_Bluetooth` project named by the manifest:
+  `git apply --check`, application, and `git diff --check` all passed.
+  [Successful validation run](https://github.com/cheldanya/BLE-RC-Tool/actions/runs/52063499798).
+- C++ compilation and native tests are still outstanding.
 - No Bluetooth APEX has been built or installed yet.
 
 After a successful build, inspect HCI snoop on the TV. Determine whether the
