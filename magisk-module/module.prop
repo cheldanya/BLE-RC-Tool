@@ -1,7 +1,7 @@
 id=sony_ble_keepalive
 name=Sony BLE KeepAlive
-version=0.4.7
-versionCode=22
+version=0.4.8
+versionCode=23
 author=cheldanya
-description=30-minute BLE battery read plus HID Exit Suspend and Report Map diagnostics; preserves paired HID bond.
+description=30-minute battery and HID Exit Suspend checks; captures HID Report Map once per Android boot.
 minMagisk=26000
