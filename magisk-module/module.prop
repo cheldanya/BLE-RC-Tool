@@ -1,7 +1,7 @@
 id=sony_ble_keepalive
 name=Sony BLE KeepAlive
-version=0.3.11
-versionCode=14
+version=0.4.0
+versionCode=15
 author=cheldanya
 description=Sony BLE monitor with Gemini-generated full-screen pairing guide (Google Assistant + Volume minus, about 20 cm from TV; opaque image with slightly rounded corners), HID recovery and persistent GATT failure alert.
 minMagisk=26000

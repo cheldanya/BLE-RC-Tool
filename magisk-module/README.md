@@ -1,4 +1,4 @@
-# Sony BLE KeepAlive 0.1.0
+# Sony BLE KeepAlive 0.4.0
 
 A minimal Magisk module for the paired Sony BLE remote.
 
@@ -7,19 +7,23 @@ A minimal Magisk module for the paired Sony BLE remote.
 - Sends an idempotent media `PAUSE` command when the recovery overlay is actually shown; it does not send `PLAY_PAUSE` and does not auto-resume playback when the overlay closes.
 - The guide artwork is bundled in the helper APK at `keepalive/src/main/res/drawable-nodpi/pairing_guide.webp`, shown opaque with a subtle 14 dp corner radius.
 
-- Installs a tiny helper APK systemlessly; it has no launcher activity or UI.
+- Installs the helper APK as a systemless privileged app; it has no launcher activity or UI.
+- Grants only `BLUETOOTH_PRIVILEGED` through a dedicated priv-app allowlist so Android's own `cancelBondProcess()` can clear a timed-out pairing attempt.
 - Starts one Android `connectedDevice` foreground service at boot from the Magisk service script.
+- On service startup, checks HID first. If the Sony remote is absent, saves its known identity address, removes the existing bond with Android's Bluetooth API, and starts a fresh LE bond.
+- Retries bonding indefinitely with a capped backoff when pairing times out or returns to `BOND_NONE`; a stale `BOND_BONDING` is canceled through the privileged Android API before retrying.
+- Treats the recovery as successful only after HID VID:PID `054c:0c99` stays present for 10 seconds. A completed bond alone is not considered success.
 - Connects to the already-paired remote by its known address; it does not scan.
 - Uses only Android `BluetoothGatt` APIs.
 - Reads only Battery Service `0x180F` / characteristic `0x2A19` every 5 minutes.
 - Performs no GATT writes, no raw HCI/ATT commands, no HID reads, and no Bluetooth service restarts.
-- On an unexpected GATT disconnect, allows only one retry after 2 minutes, then stops instead of looping.
+- The repeated pairing loop is limited to startup recovery. The separate battery-GATT monitor keeps its conservative retry policy.
 - Closes its own GATT client with `close()`; it intentionally never calls `disconnect()`.
 
 ## Install
 1. Install the ZIP from Magisk > Modules.
 2. Reboot once.
-3. The app is installed systemlessly and has no launcher icon. Magisk grants `BLUETOOTH_CONNECT` and starts the service.
+3. The app is installed systemlessly as a privileged app and has no launcher icon. The module allowlists `BLUETOOTH_PRIVILEGED`, Magisk grants `BLUETOOTH_CONNECT` and starts the service.
 
 The foreground service uses a silent minimum-importance notification channel. Android may still show the service in its system task manager.
 

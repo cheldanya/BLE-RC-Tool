@@ -57,6 +57,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 import java.util.UUID;
+import java.lang.reflect.Method;
 
 public final class KeepAliveService extends Service {
     private static final String TAG = "SonyBleKeepAlive";
@@ -85,6 +86,11 @@ public final class KeepAliveService extends Service {
     private static final int REMOTE_PRODUCT_ID = 0x0c99;
     private static final long HID_DISCONNECT_GRACE_MS = 2500L;
     private static final long HID_CONNECTED_STABLE_MS = 10_000L;
+    private static final long PAIRING_BOND_TIMEOUT_MS = 60_000L;
+    private static final long PAIRING_POST_BOND_HID_WAIT_MS = 30_000L;
+    private static final long PAIRING_RETRY_BASE_MS = 5_000L;
+    private static final long PAIRING_RETRY_MAX_MS = 30_000L;
+    private static final String PREF_PAIRING_REMOTE_MAC = "pairing_remote_mac";
     private static final int MAX_INTERVAL_CYCLE_ATTEMPTS = 2;
     private static final UUID BATTERY_SERVICE =
             UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb");
@@ -116,11 +122,25 @@ public final class KeepAliveService extends Service {
     private boolean recoveryVisible = false;
     private String pendingHidCheckReason = "startup";
 
+    // Boot-time re-bond recovery. The pairing UI remains visible until HID is stable.
+    private boolean pairingRecoveryRequested = false;
+    private boolean pairingRecoveryActive = false;
+    private boolean pairingRemovalPending = false;
+    private boolean pairingAttemptInFlight = false;
+    private int pairingAttemptCount = 0;
+
+    private final Runnable pairingRetryTask = this::preparePairingAttempt;
+    private final Runnable pairingBondTimeoutTask = this::handlePairingBondTimeout;
+    private final Runnable pairingPostBondTask = this::verifyHidAfterBond;
+
     private final Runnable hidConnectedStableTask = () -> {
         hidStableCheckPending = false;
         if (!isRemoteInputConnected()) {
             log("HID не продержался весь интервал подтверждения; экран сопряжения оставляю открытым.");
             return;
+        }
+        if (pairingRecoveryActive) {
+            completePairingRecovery();
         }
         if (recoveryVisible) {
             log("HID стабилен; закрываю экран восстановления.");
@@ -156,6 +176,7 @@ public final class KeepAliveService extends Service {
                 }
             } else {
                 log("HID-пульт подключён (VID:PID 054c:0c99).");
+                if (!pairingRecoveryActive) pairingRecoveryRequested = false;
                 recoveryRequired = false;
                 updateNotification(false);
             }
@@ -168,6 +189,9 @@ public final class KeepAliveService extends Service {
                         pendingHidCheckReason + ").");
             } else {
                 log("HID всё ещё отсутствует; экран сопряжения уже открыт.");
+            }
+            if (pairingRecoveryRequested && !pairingRecoveryActive) {
+                beginPairingRecovery();
             }
         }
     };
@@ -259,19 +283,24 @@ public final class KeepAliveService extends Service {
                 BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
                 if (device == null) return;
                 try {
-                    if (!REMOTE_MAC.equalsIgnoreCase(device.getAddress())) return;
+                    String targetMac = timerPrefs == null
+                            ? REMOTE_MAC
+                            : timerPrefs.getString(PREF_PAIRING_REMOTE_MAC, REMOTE_MAC);
+                    if (!targetMac.equalsIgnoreCase(device.getAddress())) return;
                     int state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE,
                             BluetoothAdapter.ERROR);
                     scheduleHidStateCheck("bond state changed", 1000L);
-                    if (state == BluetoothDevice.BOND_BONDED) {
-                        log("Пульт снова сопряжён пользователем; запускаю одну попытку GATT-соединения.");
+                    if (pairingRecoveryActive) {
+                        handlePairingBondState(state);
+                    } else if (state == BluetoothDevice.BOND_BONDED) {
+                        log("Пульт уже сопряжён; запускаю одну контрольную GATT-попытку.");
                         handler.removeCallbacks(initialConnectTask);
                         if (!gattAttempted) {
                             handler.postDelayed(initialConnectTask, 1500L);
                         }
                     }
                 } catch (SecurityException e) {
-                    log("Не удалось проверить событие сопряжения: " + e);
+                    log("Не удалось обработать событие сопряжения: " + e);
                 }
             }
         }
@@ -330,6 +359,10 @@ public final class KeepAliveService extends Service {
         }
 
         String action = intent == null ? null : intent.getAction();
+        if (action == null) {
+            pairingRecoveryRequested = true;
+            log("Первый запуск сервиса после старта Android: сначала проверю HID и при необходимости перепривяжу пульт.");
+        }
         if (ACTION_INTERVAL_DUE.equals(action)) {
             handleIntervalDue("AlarmManager (ELAPSED_REALTIME)");
         } else {
@@ -341,7 +374,7 @@ public final class KeepAliveService extends Service {
             scheduleHidStateCheck("notification action", 0L);
         } else if (ACTION_RETRY.equals(action)) {
             retryFromUserAction();
-        } else if (gatt == null && !connectionInProgress) {
+        } else if (!pairingRecoveryRequested && gatt == null && !connectionInProgress) {
             connectToRemote();
         }
 
@@ -881,6 +914,246 @@ public final class KeepAliveService extends Service {
         handleGattAttemptFailure(reason, status);
     }
 
+    private void beginPairingRecovery() {
+        if (pairingRecoveryActive || !pairingRecoveryRequested) return;
+        if (isRemoteInputConnected()) {
+            pairingRecoveryRequested = false;
+            log("HID уже подключён; повторное сопряжение не требуется.");
+            return;
+        }
+
+        pairingRecoveryActive = true;
+        pairingAttemptCount = 0;
+        pairingRemovalPending = false;
+        pairingAttemptInFlight = false;
+        gattAttempted = false;
+        handler.removeCallbacks(initialConnectTask);
+        closeGattClientOnly();
+        log("Запущен автоматический цикл BLE re-bond. Повторять буду до стабильного HID VID:PID 054c:0c99.");
+        preparePairingAttempt();
+    }
+
+    private BluetoothDevice getPairingRemote() {
+        try {
+            BluetoothManager manager = getSystemService(BluetoothManager.class);
+            BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+            if (adapter == null || !adapter.isEnabled()) {
+                log("Bluetooth выключен/недоступен; цикл сопряжения ждёт STATE_ON.");
+                return null;
+            }
+            String mac = timerPrefs.getString(PREF_PAIRING_REMOTE_MAC, REMOTE_MAC);
+            BluetoothDevice remote = adapter.getRemoteDevice(mac);
+            // Keep the address before removeBond clears the bond database entry.
+            timerPrefs.edit().putString(PREF_PAIRING_REMOTE_MAC, remote.getAddress()).apply();
+            return remote;
+        } catch (SecurityException e) {
+            log("Нет BLUETOOTH_CONNECT для re-bond: " + e);
+            return null;
+        } catch (IllegalArgumentException e) {
+            log("Сохранённый MAC пульта некорректен: " + e);
+            return null;
+        }
+    }
+
+    private void preparePairingAttempt() {
+        if (!pairingRecoveryActive || isRemoteInputConnected()) return;
+        BluetoothDevice remote = getPairingRemote();
+        if (remote == null) {
+            schedulePairingRetry("ожидаю доступность Bluetooth");
+            return;
+        }
+
+        try {
+            int state = remote.getBondState();
+            if (state == BluetoothDevice.BOND_BONDED) {
+                pairingRemovalPending = true;
+                pairingAttemptInFlight = false;
+                handler.removeCallbacks(pairingBondTimeoutTask);
+                handler.removeCallbacks(pairingPostBondTask);
+                boolean removed = invokeBondMethod(remote, "removeBond");
+                log("Удаление старого bond штатным Bluetooth API: " + removed +
+                        "; адрес сохранён: " + remote.getAddress());
+                schedulePairingRetry("ожидаю BOND_NONE после removeBond");
+                return;
+            }
+
+            if (state == BluetoothDevice.BOND_BONDING) {
+                pairingRemovalPending = true;
+                boolean canceled = invokeBondMethod(remote, "cancelBondProcess");
+                log("Зависший BOND_BONDING: запрос cancelBondProcess через привилегированный Bluetooth API: " +
+                        canceled);
+                schedulePairingRetry("ожидаю завершение отмены BOND_BONDING");
+                return;
+            }
+
+            pairingRemovalPending = false;
+            startBondAttempt(remote);
+        } catch (SecurityException e) {
+            log("Не удалось прочитать состояние bond: " + e);
+            schedulePairingRetry("ошибка чтения bond state");
+        }
+    }
+
+    private void startBondAttempt(BluetoothDevice remote) {
+        if (!pairingRecoveryActive || isRemoteInputConnected()) return;
+        try {
+            if (remote.getBondState() != BluetoothDevice.BOND_NONE) {
+                schedulePairingRetry("устройство ещё не перешло в BOND_NONE");
+                return;
+            }
+            pairingAttemptCount++;
+            pairingRemovalPending = false;
+            pairingAttemptInFlight = true;
+            boolean started = remote.createBond(BluetoothDevice.TRANSPORT_LE);
+            log("createBond(TRANSPORT_LE), попытка #" + pairingAttemptCount +
+                    ", результат запуска=" + started + ".");
+            if (!started) {
+                pairingAttemptInFlight = false;
+                schedulePairingRetry("createBond вернул false");
+                return;
+            }
+            handler.removeCallbacks(pairingBondTimeoutTask);
+            handler.postDelayed(pairingBondTimeoutTask, PAIRING_BOND_TIMEOUT_MS);
+        } catch (SecurityException e) {
+            pairingAttemptInFlight = false;
+            log("createBond запрещён системой: " + e);
+            schedulePairingRetry("ошибка доступа createBond");
+        }
+    }
+
+    private void handlePairingBondState(int state) {
+        if (!pairingRecoveryActive) return;
+        if (state == BluetoothDevice.BOND_BONDING) {
+            pairingAttemptInFlight = true;
+            handler.removeCallbacks(pairingRetryTask);
+            handler.removeCallbacks(pairingBondTimeoutTask);
+            handler.postDelayed(pairingBondTimeoutTask, PAIRING_BOND_TIMEOUT_MS);
+            log("BOND_BONDING получен; ожидаю успешное сопряжение (тайм-аут 60 секунд).");
+            return;
+        }
+
+        if (state == BluetoothDevice.BOND_BONDED) {
+            pairingAttemptInFlight = false;
+            pairingRemovalPending = false;
+            handler.removeCallbacks(pairingBondTimeoutTask);
+            handler.removeCallbacks(pairingRetryTask);
+            handler.removeCallbacks(pairingPostBondTask);
+            handler.postDelayed(pairingPostBondTask, PAIRING_POST_BOND_HID_WAIT_MS);
+            log("BOND_BONDED подтверждён; жду появления Android HID, не считаю одно сопряжение успехом.");
+            return;
+        }
+
+        if (state == BluetoothDevice.BOND_NONE) {
+            handler.removeCallbacks(pairingBondTimeoutTask);
+            pairingAttemptInFlight = false;
+            if (pairingRemovalPending) {
+                pairingRemovalPending = false;
+                log("Старый/зависший bond очищен; запускаю новое сопряжение.");
+                handler.removeCallbacks(pairingRetryTask);
+                handler.postDelayed(pairingRetryTask, 1200L);
+            } else {
+                log("Сопряжение завершилось без bond; поставлена следующая попытка.");
+                schedulePairingRetry("BOND_NONE после неудачной попытки");
+            }
+        }
+    }
+
+    private void handlePairingBondTimeout() {
+        if (!pairingRecoveryActive || isRemoteInputConnected()) return;
+        BluetoothDevice remote = getPairingRemote();
+        if (remote == null) {
+            schedulePairingRetry("Bluetooth недоступен по тайм-ауту");
+            return;
+        }
+
+        try {
+            int state = remote.getBondState();
+            if (state == BluetoothDevice.BOND_BONDED) {
+                pairingAttemptInFlight = false;
+                handler.removeCallbacks(pairingPostBondTask);
+                handler.postDelayed(pairingPostBondTask, 1500L);
+            } else if (state == BluetoothDevice.BOND_BONDING) {
+                pairingRemovalPending = true;
+                boolean canceled = invokeBondMethod(remote, "cancelBondProcess");
+                log("Тайм-аут bonding: cancelBondProcess=" + canceled +
+                        "; после очистки повторю createBond.");
+                schedulePairingRetry("отмена просроченного BOND_BONDING");
+            } else {
+                pairingAttemptInFlight = false;
+                schedulePairingRetry("тайм-аут без BOND_BONDED");
+            }
+        } catch (SecurityException e) {
+            log("Ошибка проверки bond после тайм-аута: " + e);
+            schedulePairingRetry("ошибка проверки bond после тайм-аута");
+        }
+    }
+
+    private void verifyHidAfterBond() {
+        if (!pairingRecoveryActive || isRemoteInputConnected()) return;
+        BluetoothDevice remote = getPairingRemote();
+        if (remote == null) {
+            schedulePairingRetry("Bluetooth недоступен после BOND_BONDED");
+            return;
+        }
+        try {
+            int state = remote.getBondState();
+            if (state == BluetoothDevice.BOND_BONDED) {
+                pairingRemovalPending = true;
+                boolean removed = invokeBondMethod(remote, "removeBond");
+                log("Bond есть, но HID за 30 секунд не появился; удаляю его (" + removed +
+                        ") и повторяю штатное сопряжение.");
+                schedulePairingRetry("повтор после отсутствия HID");
+            } else if (state == BluetoothDevice.BOND_NONE) {
+                pairingAttemptInFlight = false;
+                schedulePairingRetry("bond исчез до появления HID");
+            } else {
+                pairingRemovalPending = true;
+                boolean canceled = invokeBondMethod(remote, "cancelBondProcess");
+                log("После BOND_BONDED вернулось BOND_BONDING; отмена=" + canceled);
+                schedulePairingRetry("очистка незавершённого bonding");
+            }
+        } catch (SecurityException e) {
+            log("Ошибка проверки HID/bond после сопряжения: " + e);
+            schedulePairingRetry("ошибка проверки состояния после сопряжения");
+        }
+    }
+
+    private void schedulePairingRetry(String reason) {
+        if (!pairingRecoveryActive) return;
+        long multiplier = 1L << Math.min(Math.max(0, pairingAttemptCount - 1), 3);
+        long delay = Math.min(PAIRING_RETRY_BASE_MS * multiplier, PAIRING_RETRY_MAX_MS);
+        handler.removeCallbacks(pairingRetryTask);
+        handler.postDelayed(pairingRetryTask, delay);
+        log("Следующая попытка bond через " + (delay / 1000L) + " с: " + reason + ".");
+    }
+
+    private boolean invokeBondMethod(BluetoothDevice remote, String methodName) {
+        try {
+            Method method = BluetoothDevice.class.getMethod(methodName);
+            Object result = method.invoke(remote);
+            return Boolean.TRUE.equals(result);
+        } catch (Exception e) {
+            log("BluetoothDevice." + methodName + "() недоступен: " + e.getClass().getSimpleName() +
+                    (e.getMessage() == null ? "" : " — " + e.getMessage()));
+            return false;
+        }
+    }
+
+    private void completePairingRecovery() {
+        if (!pairingRecoveryActive) return;
+        pairingRecoveryActive = false;
+        pairingRecoveryRequested = false;
+        pairingRemovalPending = false;
+        pairingAttemptInFlight = false;
+        handler.removeCallbacks(pairingRetryTask);
+        handler.removeCallbacks(pairingBondTimeoutTask);
+        handler.removeCallbacks(pairingPostBondTask);
+        log("HID стабилен 10 секунд: цикл повторного сопряжения завершён успешно.");
+        gattAttempted = false;
+        handler.removeCallbacks(initialConnectTask);
+        handler.postDelayed(initialConnectTask, 1500L);
+    }
+
     private void retryFromUserAction() {
         log("Пользователь вручную запросил одну новую GATT-попытку.");
         handler.removeCallbacks(initialConnectTask);
@@ -1336,6 +1609,8 @@ public final class KeepAliveService extends Service {
     }
 
     @Override public void onDestroy() {
+        pairingRecoveryActive = false;
+        pairingRecoveryRequested = false;
         handler.removeCallbacksAndMessages(null);
         if (alarmManager != null) {
             try { alarmManager.cancel(intervalAlarmPendingIntent()); }

@@ -49,9 +49,12 @@ jobs:
         run: |
           set -eux
           OUT="$GITHUB_WORKSPACE/out"
-          mkdir -p "$OUT/module/system/app/SonyBleKeepAlive"
+          mkdir -p "$OUT/module/system/priv-app/SonyBleKeepAlive"
           cp keepalive/build/outputs/apk/debug/keepalive-debug.apk \
-            "$OUT/module/system/app/SonyBleKeepAlive/SonyBleKeepAlive.apk"
+            "$OUT/module/system/priv-app/SonyBleKeepAlive/SonyBleKeepAlive.apk"
+          mkdir -p "$OUT/module/system/etc/permissions"
+          cp magisk-module/privapp-permissions-sony-ble-keepalive.xml \
+            "$OUT/module/system/etc/permissions/privapp-permissions-sony-ble-keepalive.xml"
           cp magisk-module/module.prop "$OUT/module/module.prop"
           cp magisk-module/service.sh "$OUT/module/service.sh"
           cp magisk-module/action.sh "$OUT/module/action.sh"
