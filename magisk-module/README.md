@@ -21,7 +21,7 @@ A Magisk systemless privileged helper for the paired Sony BLE remote.
 
 The standard HID Control Point command is a protocol-defined request to exit HID Suspend. It is an experiment, not a guarantee that Sony firmware resets its idle timer. Battery reads and Report Map reads also may not keep the remote awake.
 
-The helper attempts `MEDIA_PAUSE` only when the recovery overlay is shown. That event is sent to Android's active media session, not over Bluetooth, and Android provides no acknowledgement that the player actually paused.
+When the recovery overlay appears, the helper first sends `pause()` directly to an active Android MediaSession that reports `PLAYING`, then checks its playback state again after about 1.2 seconds. It falls back to the system `MEDIA_PAUSE` key when there is no active controllable session. This controls Android media playback; it is not a Bluetooth command to the remote.
 
 ## Inspect the saved Report Map
 Run from the root shell:
