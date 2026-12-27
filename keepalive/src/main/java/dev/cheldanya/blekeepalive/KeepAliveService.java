@@ -37,6 +37,9 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Drawable;
 import android.media.AudioManager;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -66,6 +69,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.lang.reflect.Method;
@@ -1986,15 +1990,59 @@ public final class KeepAliveService extends Service {
     }
 
     /**
-     * Send an idempotent MEDIA_PAUSE command when the recovery overlay appears.
-     * Unlike PLAY_PAUSE, MEDIA_PAUSE can never accidentally start playback.
+     * Pause the currently playing Android media session when recovery UI appears.
+     * Fall back to the system MEDIA_PAUSE key when no controllable session is found.
      */
     private void pauseActiveMediaPlayback() {
+        boolean sessionCommandSent = false;
+        try {
+            MediaSessionManager sessionManager =
+                    getSystemService(MediaSessionManager.class);
+            if (sessionManager != null) {
+                List<MediaController> sessions = sessionManager.getActiveSessions(null);
+                for (MediaController controller : sessions) {
+                    PlaybackState state = controller.getPlaybackState();
+                    if (state == null ||
+                            state.getState() != PlaybackState.STATE_PLAYING) continue;
+
+                    String packageName = controller.getPackageName();
+                    controller.getTransportControls().pause();
+                    sessionCommandSent = true;
+                    log("Отправлен MediaSession pause() приложению " + packageName +
+                            "; состояние до команды: PLAYING.");
+                    handler.postDelayed(() -> {
+                        try {
+                            PlaybackState after = controller.getPlaybackState();
+                            if (after == null) {
+                                log("Проверка MediaSession после паузы: PlaybackState отсутствует.");
+                            } else if (after.getState() == PlaybackState.STATE_PLAYING) {
+                                log("Проверка MediaSession: приложение всё ещё сообщает PLAYING.");
+                            } else {
+                                log("Проверка MediaSession: состояние после pause() = " +
+                                        after.getState() + ".");
+                            }
+                        } catch (Exception e) {
+                            log("Не удалось проверить результат MediaSession pause(): " +
+                                    e.getClass().getSimpleName());
+                        }
+                    }, 1200L);
+                    break;
+                }
+            }
+        } catch (SecurityException e) {
+            log("Нет доступа к активным MediaSession: " + e.getClass().getSimpleName() +
+                    "; пробую системное событие MEDIA_PAUSE.");
+        } catch (Exception e) {
+            log("Ошибка поиска MediaSession для паузы: " +
+                    e.getClass().getSimpleName() + "; пробую MEDIA_PAUSE.");
+        }
+
+        if (sessionCommandSent) return;
         try {
             AudioManager audioManager =
                     (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             if (audioManager == null) {
-                log("AudioManager недоступен; команду паузы отправить не удалось.");
+                log("AudioManager недоступен; MEDIA_PAUSE не отправлена.");
                 return;
             }
 
@@ -2005,8 +2053,7 @@ public final class KeepAliveService extends Service {
                     KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0);
             audioManager.dispatchMediaKeyEvent(down);
             audioManager.dispatchMediaKeyEvent(up);
-            log("События MEDIA_PAUSE переданы AudioManager при показе окна; " +
-                    "подтверждения от медиаплеера Android не предоставляет, пауза не гарантирована.");
+            log("События MEDIA_PAUSE переданы AudioManager; результат для плеера не подтверждён.");
         } catch (Exception e) {
             log("Не удалось отправить MEDIA_PAUSE: " + e);
         }
