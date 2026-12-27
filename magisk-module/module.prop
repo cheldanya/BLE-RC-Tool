@@ -1,7 +1,7 @@
 id=sony_ble_keepalive
 name=Sony BLE KeepAlive
-version=0.4.5
-versionCode=20
+version=0.4.6
+versionCode=21
 author=cheldanya
-description=HID Host disconnect, stale-bond teardown and Sony BLE scan-and-rebond whenever HID is missing; opaque cropped pairing illustration and persistent GATT failure alert.
+description=Preserve Sony HID bond on link loss; reconnect via Android HID Host, scan and pair only when no bond exists; cropped opaque pairing illustration and persistent GATT failure alert.
 minMagisk=26000
