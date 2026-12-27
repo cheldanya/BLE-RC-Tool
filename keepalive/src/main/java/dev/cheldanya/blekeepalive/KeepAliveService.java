@@ -104,6 +104,19 @@ public final class KeepAliveService extends Service {
             UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb");
     private static final UUID BATTERY_LEVEL =
             UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb");
+    private static final UUID HID_SERVICE =
+            UUID.fromString("00001812-0000-1000-8000-00805f9b34fb");
+    private static final UUID HID_REPORT_MAP =
+            UUID.fromString("00002a4b-0000-1000-8000-00805f9b34fb");
+    private static final UUID HID_CONTROL_POINT =
+            UUID.fromString("00002a4c-0000-1000-8000-00805f9b34fb");
+    private static final UUID HID_REPORT =
+            UUID.fromString("00002a4d-0000-1000-8000-00805f9b34fb");
+    private static final UUID HID_REPORT_REFERENCE =
+            UUID.fromString("00002908-0000-1000-8000-00805f9b34fb");
+    private static final byte HID_EXIT_SUSPEND = 0x01;
+    private static final long HID_PROBE_TIMEOUT_MS = 15_000L;
+    private static final long HID_CONTROL_POINT_CALLBACK_TIMEOUT_MS = 2_000L;
 
     private static final long POLL_INTERVAL_MS = 30L * 60L * 1000L;
 
@@ -122,6 +135,23 @@ public final class KeepAliveService extends Service {
     private boolean hidStableCheckPending = false;
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic batteryCharacteristic;
+    private BluetoothGattCharacteristic pendingHidReportMapRead;
+    private BluetoothGattDescriptor pendingHidReportReferenceRead;
+    private boolean hidProbeActive = false;
+    private boolean hidControlPointWritePending = false;
+    private final Runnable hidProbeTimeoutTask = () -> {
+        if (hidProbeActive) {
+            log("HID probe timeout; завершаю дополнительную диагностику без HID Output write.");
+            finishHidProbe();
+        }
+    };
+    private final Runnable hidControlPointCallbackTimeoutTask = () -> {
+        if (hidProbeActive && hidControlPointWritePending) {
+            hidControlPointWritePending = false;
+            log("Нет callback для HID Control Point Write Without Response; продолжаю чтение Report Map.");
+            readHidReportMap();
+        }
+    };
     private WindowManager windowManager;
     private InputManager inputManager;
     private View recoveryOverlay;
@@ -534,12 +564,37 @@ public final class KeepAliveService extends Service {
         @Override public void onCharacteristicRead(BluetoothGatt source,
                 BluetoothGattCharacteristic characteristic, int status) {
             byte[] value = characteristic == null ? null : characteristic.getValue();
-            handleBatteryRead(source, characteristic, value, status);
+            routeCharacteristicRead(source, characteristic, value, status);
         }
 
         @Override public void onCharacteristicRead(BluetoothGatt source,
                 BluetoothGattCharacteristic characteristic, byte[] value, int status) {
-            handleBatteryRead(source, characteristic, value, status);
+            routeCharacteristicRead(source, characteristic, value, status);
+        }
+
+        @Override public void onCharacteristicWrite(BluetoothGatt source,
+                BluetoothGattCharacteristic characteristic, int status) {
+            if (characteristic == null ||
+                    !HID_CONTROL_POINT.equals(characteristic.getUuid())) return;
+            handler.post(() -> {
+                if (source != gatt || !hidProbeActive || !hidControlPointWritePending) return;
+                hidControlPointWritePending = false;
+                handler.removeCallbacks(hidControlPointCallbackTimeoutTask);
+                log("HID Control Point Exit Suspend write callback: status=" + status +
+                        " (0x" + String.format(Locale.US, "%02X", status) + ").");
+                readHidReportMap();
+            });
+        }
+
+        @Override public void onDescriptorRead(BluetoothGatt source,
+                BluetoothGattDescriptor descriptor, int status) {
+            byte[] value = descriptor == null ? null : descriptor.getValue();
+            handleHidReportReferenceRead(source, descriptor, value, status);
+        }
+
+        @Override public void onDescriptorRead(BluetoothGatt source,
+                BluetoothGattDescriptor descriptor, byte[] value, int status) {
+            handleHidReportReferenceRead(source, descriptor, value, status);
         }
     };
 
@@ -566,7 +621,7 @@ public final class KeepAliveService extends Service {
                             .putBoolean(PREF_FAILURE_DISMISSED, false)
                             .apply();
                     hideGattFailureOverlay();
-                    if (intervalCycleActive) completeIntervalCycle();
+                    if (intervalCycleActive) beginHidKeepaliveProbe();
                 } else {
                     handleGattAttemptFailure("READ 0x2A19 вернул нестандартное значение " + level, -1);
                 }
@@ -575,6 +630,217 @@ public final class KeepAliveService extends Service {
                         "READ 0x2A19 завершился ошибкой, GATT status=" + status, status);
             }
         });
+    }
+
+    private void routeCharacteristicRead(BluetoothGatt source,
+            BluetoothGattCharacteristic characteristic, byte[] value, int status) {
+        if (characteristic != null && HID_REPORT_MAP.equals(characteristic.getUuid())) {
+            handleHidReportMapRead(source, characteristic, value, status);
+        } else {
+            handleBatteryRead(source, characteristic, value, status);
+        }
+    }
+
+    /**
+     * Periodic, protocol-defined HID check. Exit Suspend is a standard HID Control
+     * Point command (0x01); it is not a keypress and does not synthesize HID Input.
+     * The Report Map and Report Reference are read for analysis. No HID Output
+     * payload is written until its report ID, type and length are known.
+     */
+    private void beginHidKeepaliveProbe() {
+        if (!intervalCycleActive) return;
+        if (gatt == null) {
+            log("HID probe пропущен: GATT-клиент отсутствует.");
+            completeIntervalCycle();
+            return;
+        }
+        BluetoothGattService hidService = gatt.getService(HID_SERVICE);
+        if (hidService == null) {
+            log("HID Service 0x1812 не найдена в этом GATT-сеансе; дополнительный HID probe пропущен.");
+            completeIntervalCycle();
+            return;
+        }
+
+        hidProbeActive = true;
+        handler.removeCallbacks(hidProbeTimeoutTask);
+        handler.postDelayed(hidProbeTimeoutTask, HID_PROBE_TIMEOUT_MS);
+
+        BluetoothGattCharacteristic controlPoint =
+                hidService.getCharacteristic(HID_CONTROL_POINT);
+        if (controlPoint != null) {
+            int properties = controlPoint.getProperties();
+            boolean writeNoResponse =
+                    (properties & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0;
+            boolean writeWithResponse =
+                    (properties & BluetoothGattCharacteristic.PROPERTY_WRITE) != 0;
+            if (writeNoResponse || writeWithResponse) {
+                try {
+                    controlPoint.setWriteType(writeNoResponse
+                            ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                            : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+                    controlPoint.setValue(new byte[] { HID_EXIT_SUSPEND });
+                    boolean started = gatt.writeCharacteristic(controlPoint);
+                    if (started) {
+                        hidControlPointWritePending = true;
+                        log("Отправлен HID Control Point 0x2A4C: Exit Suspend (01). " +
+                                "Это стандартная команда пробуждения HID, не нажатие кнопки.");
+                        handler.removeCallbacks(hidControlPointCallbackTimeoutTask);
+                        handler.postDelayed(hidControlPointCallbackTimeoutTask,
+                                HID_CONTROL_POINT_CALLBACK_TIMEOUT_MS);
+                        return;
+                    }
+                    log("Android не принял HID Control Point Exit Suspend; перехожу к чтению Report Map.");
+                } catch (Exception e) {
+                    log("HID Control Point Exit Suspend не отправлен: " +
+                            e.getClass().getSimpleName() + " — " + e.getMessage());
+                }
+            } else {
+                log("HID Control Point 0x2A4C найден, но не имеет свойства WRITE.");
+            }
+        } else {
+            log("HID Control Point 0x2A4C отсутствует.");
+        }
+        readHidReportMap();
+    }
+
+    private void readHidReportMap() {
+        if (!hidProbeActive || gatt == null) return;
+        BluetoothGattService hidService = gatt.getService(HID_SERVICE);
+        BluetoothGattCharacteristic reportMap = hidService == null
+                ? null : hidService.getCharacteristic(HID_REPORT_MAP);
+        if (reportMap == null ||
+                (reportMap.getProperties() & BluetoothGattCharacteristic.PROPERTY_READ) == 0) {
+            log("HID Report Map 0x2A4B недоступна для READ.");
+            readHidOutputReportReference();
+            return;
+        }
+
+        pendingHidReportMapRead = reportMap;
+        try {
+            if (gatt.readCharacteristic(reportMap)) {
+                log("Отправлен privileged GATT READ HID Report Map 0x2A4B.");
+            } else {
+                pendingHidReportMapRead = null;
+                log("Android не принял READ HID Report Map 0x2A4B.");
+                readHidOutputReportReference();
+            }
+        } catch (Exception e) {
+            pendingHidReportMapRead = null;
+            log("READ HID Report Map завершился исключением: " +
+                    e.getClass().getSimpleName() + " — " + e.getMessage());
+            readHidOutputReportReference();
+        }
+    }
+
+    private void handleHidReportMapRead(BluetoothGatt source,
+            BluetoothGattCharacteristic characteristic, byte[] value, int status) {
+        byte[] copy = value == null ? null : value.clone();
+        handler.post(() -> {
+            if (source != gatt || !hidProbeActive ||
+                    characteristic != pendingHidReportMapRead) return;
+            pendingHidReportMapRead = null;
+            if (status == BluetoothGatt.GATT_SUCCESS && copy != null && copy.length > 0) {
+                int limit = Math.min(copy.length, 256);
+                StringBuilder hex = new StringBuilder(limit * 3);
+                for (int i = 0; i < limit; i++) {
+                    if (i > 0) hex.append(' ');
+                    hex.append(String.format(Locale.US, "%02X", copy[i] & 0xFF));
+                }
+                log("HID Report Map READ OK: " + copy.length + " bytes; HEX=" + hex +
+                        (copy.length > limit ? " … (обрезано до 256 байт)" : ""));
+            } else {
+                log("HID Report Map READ error: status=" + status +
+                        " (0x" + String.format(Locale.US, "%02X", status) + ").");
+            }
+            readHidOutputReportReference();
+        });
+    }
+
+    private void readHidOutputReportReference() {
+        if (!hidProbeActive || gatt == null) return;
+        BluetoothGattService hidService = gatt.getService(HID_SERVICE);
+        BluetoothGattDescriptor reportReference = null;
+        BluetoothGattCharacteristic writableReport = null;
+        if (hidService != null) {
+            for (BluetoothGattCharacteristic candidate : hidService.getCharacteristics()) {
+                if (!HID_REPORT.equals(candidate.getUuid())) continue;
+                int properties = candidate.getProperties();
+                if ((properties & (BluetoothGattCharacteristic.PROPERTY_WRITE |
+                        BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) == 0) continue;
+                writableReport = candidate;
+                reportReference = candidate.getDescriptor(HID_REPORT_REFERENCE);
+                break;
+            }
+        }
+
+        if (writableReport == null) {
+            log("Writable HID Report 0x2A4D не найден; Output Report не отправляю.");
+            finishHidProbe();
+            return;
+        }
+        log("Найден writable HID Report 0x2A4D, instanceId=0x" +
+                String.format(Locale.US, "%04X", writableReport.getInstanceId()) +
+                ", properties=0x" + String.format(Locale.US, "%02X", writableReport.getProperties()) + ".");
+        if (reportReference == null) {
+            log("У writable HID Report нет дескриптора Report Reference 0x2908; " +
+                    "формат Output Report пока не установлен, запись запрещена.");
+            finishHidProbe();
+            return;
+        }
+
+        pendingHidReportReferenceRead = reportReference;
+        try {
+            if (gatt.readDescriptor(reportReference)) {
+                log("Отправлен READ Report Reference 0x2908 для writable HID Report.");
+            } else {
+                pendingHidReportReferenceRead = null;
+                log("Android не принял READ Report Reference 0x2908.");
+                finishHidProbe();
+            }
+        } catch (Exception e) {
+            pendingHidReportReferenceRead = null;
+            log("READ Report Reference завершился исключением: " +
+                    e.getClass().getSimpleName() + " — " + e.getMessage());
+            finishHidProbe();
+        }
+    }
+
+    private void handleHidReportReferenceRead(BluetoothGatt source,
+            BluetoothGattDescriptor descriptor, byte[] value, int status) {
+        byte[] copy = value == null ? null : value.clone();
+        handler.post(() -> {
+            if (source != gatt || !hidProbeActive ||
+                    descriptor != pendingHidReportReferenceRead) return;
+            pendingHidReportReferenceRead = null;
+            if (status == BluetoothGatt.GATT_SUCCESS && copy != null && copy.length >= 2) {
+                int reportId = copy[0] & 0xFF;
+                int reportType = copy[1] & 0xFF;
+                String type = reportType == 1 ? "Input" :
+                        reportType == 2 ? "Output" :
+                        reportType == 3 ? "Feature" : "unknown";
+                log("HID Report Reference 0x2908: reportId=" + reportId +
+                        ", reportType=" + reportType + " (" + type + "), raw=" +
+                        String.format(Locale.US, "%02X %02X", copy[0] & 0xFF, copy[1] & 0xFF) + ".");
+            } else {
+                log("READ Report Reference завершился ошибкой: status=" + status +
+                        ", bytes=" + (copy == null ? 0 : copy.length) + ".");
+            }
+            log("HID Output Report не записываю до анализа Report Map: неизвестные байты могут изменить состояние пульта.");
+            finishHidProbe();
+        });
+    }
+
+    private void finishHidProbe() {
+        handler.removeCallbacks(hidProbeTimeoutTask);
+        handler.removeCallbacks(hidControlPointCallbackTimeoutTask);
+        hidProbeActive = false;
+        hidControlPointWritePending = false;
+        pendingHidReportMapRead = null;
+        pendingHidReportReferenceRead = null;
+        if (intervalCycleActive) {
+            log("Дополнительный HID probe завершён; следующий 30-минутный цикл назначен.");
+            completeIntervalCycle();
+        }
     }
 
     private void readBattery() {
@@ -940,6 +1206,12 @@ public final class KeepAliveService extends Service {
     private void finishGattSession(String reason, int status) {
         handler.removeCallbacks(phaseTimeoutTask);
         handler.removeCallbacks(readTimeoutTask);
+        handler.removeCallbacks(hidProbeTimeoutTask);
+        handler.removeCallbacks(hidControlPointCallbackTimeoutTask);
+        hidProbeActive = false;
+        hidControlPointWritePending = false;
+        pendingHidReportMapRead = null;
+        pendingHidReportReferenceRead = null;
         batteryCharacteristic = null;
         readInFlight = false;
         intervalConnectPendingRead = false;
@@ -1603,7 +1875,8 @@ public final class KeepAliveService extends Service {
                     KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0);
             audioManager.dispatchMediaKeyEvent(down);
             audioManager.dispatchMediaKeyEvent(up);
-            log("При показе окна отправлена команда MEDIA_PAUSE активному медиаплееру.");
+            log("События MEDIA_PAUSE переданы AudioManager при показе окна; " +
+                    "подтверждения от медиаплеера Android не предоставляет, пауза не гарантирована.");
         } catch (Exception e) {
             log("Не удалось отправить MEDIA_PAUSE: " + e);
         }
