@@ -42,15 +42,17 @@ Do not apply blindly to a different Android/Lineage branch.
 
 ## Validation status
 
-The patch was regenerated against the exact source blobs above and its edit
-anchors were matched uniquely. **It has not yet passed `git apply --check`,
-a C++ build, or the native test suite**; those must be run in a complete
-LineageOS build tree before deployment.
+<status> The patch was successfully checked against the matching
+`lineage-21.0` source by the repository's GitHub Actions workflow:
+`git apply --check`, `git apply`, and `git diff --check` all passed.
 
-After a successful build, run the Bluetooth/GATT and DatabaseBuilder tests,
-then inspect HCI snoop on the TV to confirm discovery reaches HID
-`0x1812`, Battery `0x180F`, and the Sony vendor service. Compare the
-resulting handles with the remote's actual ATT responses.
+**Still outstanding:** compile Fluoride in a complete LineageOS build tree and
+run the native GATT and DatabaseBuilder test targets. Those checks have not
+been run yet, so the patch is not marked build-verified.
+
+After a successful build, inspect HCI snoop on the TV to confirm discovery
+reaches HID `0x1812`, Battery `0x180F`, and the Sony vendor service. Compare
+the resulting handles with the remote's actual ATT responses.
 
 This patch does **not** fix link-layer MIC failure (`0x3D`) or connection
 timeout (`0x08`), and it does not keep a BLE connection alive. It only
