@@ -1010,12 +1010,16 @@ public final class KeepAliveService extends Service {
             illustration.setImageResource(R.drawable.pairing_guide);
             // Composite any source-image alpha over an opaque TV-blue panel so
             // launcher tiles can never show through the illustration.
-            illustration.setBackgroundColor(Color.rgb(4, 76, 112));
+            GradientDrawable illustrationBackground = new GradientDrawable();
+            illustrationBackground.setColor(Color.rgb(4, 76, 112));
+            illustrationBackground.setCornerRadius(dp(14));
+            illustration.setBackground(illustrationBackground);
+            illustration.setClipToOutline(true);
             illustration.setImageAlpha(255);
             illustration.setScaleType(ImageView.ScaleType.FIT_CENTER);
             illustration.setAdjustViewBounds(true);
             illustration.setContentDescription(
-                    "Иллюстрация подключения пульта: держите его примерно в 20 см от телевизора и одновременно нажмите Google Assistant и Home.");
+                    "Иллюстрация подключения пульта: держите его примерно в 20 см от телевизора и одновременно зажмите Google Assistant и кнопку уменьшения громкости.");
             LinearLayout.LayoutParams remoteParams = new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.MATCH_PARENT, 1.35f);
             remoteParams.rightMargin = dp(28);
