@@ -30,8 +30,14 @@ The patch targets the exact sources in
 - Adds a native unit test for raw-code conversion and text formatting.
 - Adds an explicit log at the GD LE disconnect callback when the controller
   reports `CONNECTION_TERMINATED_DUE_TO_MIC_FAILURE`.
+- Validates incoming controller LTK requests before returning a stored local
+  LTK: for legacy pairing it recomputes `EDIV = AES-128(DHK, RAND)[0..1] XOR DIV`
+  from the persisted local DIV and the request RAND; for Secure Connections it
+  requires the defined zero EDIV/RAND pair and matching SC key records.
+  A mismatched request is rejected with the HCI negative LTK reply instead of
+  sending a potentially unrelated LTK that could trigger a later MIC failure.
 
-**This is diagnostic correctness, not a cryptographic MIC repair.** BLE link
+**This is a defensive LTK-selection fix, not a cryptographic MIC repair.** BLE link
 encryption and packet MIC verification are performed by the controller. When
 the controller reports MIC failure, Fluoride cannot reconstruct the failed
 packet's MIC or make that encrypted connection valid by retrying GATT. The
@@ -50,6 +56,7 @@ The build script verifies these exact Git blob IDs before applying the patch:
 - `system/stack/include/hci_error_code.h`: `af6c35281775489882c5060b11b7c9362cc67735`
 - `system/stack/test/stack_include_test.cc`: `8ea07a76563cedab87012466e8cb8022120de472`
 - `system/gd/hci/acl_manager/le_impl.h`: `946c8e698925e79e4c3adbf490ff10a9426869d4`
+- `system/stack/btm/btm_ble_sec.cc`: `3a3928fcffda3b8fe193a21d52510a1d2cc17a56`
 
 ## Build
 
