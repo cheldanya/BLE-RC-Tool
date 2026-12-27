@@ -255,3 +255,96 @@ diff --git a/system/gd/hci/acl_manager/le_impl.h b/system/gd/hci/acl_manager/le_
      connections.execute(
          handle,
          [=](LeConnectionManagementCallbacks* callbacks) {
+diff --git a/system/stack/btm/btm_ble_sec.cc b/system/stack/btm/btm_ble_sec.cc
+--- a/system/stack/btm/btm_ble_sec.cc
++++ b/system/stack/btm/btm_ble_sec.cc
+@@ -66,11 +66,45 @@
+ bool btm_ble_init_pseudo_addr(tBTM_SEC_DEV_REC* p_dev_rec,
+                               const RawAddress& new_pseudo_addr);
+ 
+ namespace {
+ constexpr char kBtmLogTag[] = "SEC";
++
++// Validate the controller's LTK request against the local key derivation
++// metadata before returning a stored local LTK. For legacy pairing,
++// EDIV = AES-128(DHK, RAND)[0..1] XOR DIV. Secure Connections uses
++// EDIV=0 and RAND=0 and stores both local and peer LTK records.
++bool btm_ble_ltk_request_matches(const tBTM_SEC_DEV_REC* p_dev_rec,
++                                 const tBTM_SEC_CB* p_sec_cb) {
++  if (p_dev_rec == nullptr || p_sec_cb == nullptr) return false;
++
++  const auto& keys = p_dev_rec->sec_rec.ble_keys;
++  if (!(keys.key_type & BTM_LE_KEY_LENC)) return false;
++
++  const BT_OCTET8 zero_rand = {0};
++  const bool stored_secure_connections_key =
++      (keys.key_type & BTM_LE_KEY_PENC) && keys.div == 0 &&
++      keys.ediv == 0 &&
++      memcmp(keys.rand, zero_rand, BT_OCTET8_LEN) == 0;
++
++  if (stored_secure_connections_key) {
++    return p_sec_cb->ediv == 0 &&
++           memcmp(p_sec_cb->enc_rand, zero_rand, BT_OCTET8_LEN) == 0;
++  }
++
++  Octet16 rand16{};
++  memcpy(rand16.data(), p_sec_cb->enc_rand, BT_OCTET8_LEN);
++  const Octet16 encrypted_rand =
++      crypto_toolbox::aes_128(BTM_GetDeviceDHK(), rand16);
++  const uint16_t y =
++      static_cast<uint16_t>(encrypted_rand.data()[0]) |
++      (static_cast<uint16_t>(encrypted_rand.data()[1]) << 8);
++  const uint16_t expected_ediv = keys.div ^ y;
++
++  return p_sec_cb->ediv == expected_ediv;
+ }
++}
+ 
+ static constexpr char kPropertyCtkdDisableCsrkDistribution[] =
+     "bluetooth.core.smp.le.ctkd.quirk_disable_csrk_distribution";
+ 
+ /******************************************************************************/
+@@ -1381,23 +1415,40 @@
+   log::error("key size={}", p_rec->sec_rec.ble_keys.key_size);
+   if (use_stk) {
+     btsnd_hcic_ble_ltk_req_reply(btm_sec_cb.enc_handle, stk);
+     return;
+   }
+-  /* calculate LTK using peer device  */
++  /* Verify that this controller request belongs to the stored local LTK. */
+   if (p_rec->sec_rec.ble_keys.key_type & BTM_LE_KEY_LENC) {
+-    btsnd_hcic_ble_ltk_req_reply(btm_sec_cb.enc_handle,
++    if (!btm_ble_ltk_request_matches(p_rec, p_cb)) {
++      log::warn(
++          "Rejecting LE LTK request: EDIV/RAND do not match stored local key "
++          "(handle=0x{:04x}, ediv=0x{:04x})",
++          p_cb->enc_handle, p_cb->ediv);
++      btsnd_hcic_ble_ltk_req_neg_reply(p_cb->enc_handle);
++      return;
++    }
++    btsnd_hcic_ble_ltk_req_reply(p_cb->enc_handle,
+                                  p_rec->sec_rec.ble_keys.lltk);
+     return;
+   }
+ 
+   p_rec = btm_find_dev_with_lenc(bda);
+   if (!p_rec) {
+-    btsnd_hcic_ble_ltk_req_neg_reply(btm_sec_cb.enc_handle);
++    btsnd_hcic_ble_ltk_req_neg_reply(p_cb->enc_handle);
+     return;
+   }
+ 
++  if (!btm_ble_ltk_request_matches(p_rec, p_cb)) {
++    log::warn(
++        "Rejecting LE LTK request: EDIV/RAND do not match fallback local key "
++        "(handle=0x{:04x}, ediv=0x{:04x})",
++        p_cb->enc_handle, p_cb->ediv);
++    btsnd_hcic_ble_ltk_req_neg_reply(p_cb->enc_handle);
++    return;
++  }
++
+   log::info("Found second sec_dev_rec for device that have LTK");
+   /* This can happen when remote established LE connection using RPA to this
+    * device, but then pair with us using Classing transport while still keeping
+    * LE connection. If remote attempts to encrypt the LE connection, we might
+    * end up here. We will eventually consolidate both entries, this is to avoid
