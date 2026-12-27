@@ -14,6 +14,12 @@ import android.bluetooth.BluetoothGattCharacteristic;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanRecord;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
+import android.graphics.Bitmap;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -55,6 +61,8 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Locale;
 import java.util.UUID;
 import java.lang.reflect.Method;
@@ -127,6 +135,13 @@ public final class KeepAliveService extends Service {
     private boolean pairingRecoveryActive = false;
     private boolean pairingRemovalPending = false;
     private boolean pairingAttemptInFlight = false;
+    private BluetoothLeScanner pairingScanner;
+    private ScanCallback pairingScanCallback;
+    private final Set<String> pairingScanSeen = new HashSet<>();
+    private final Runnable pairingScanTimeoutTask = () -> {
+        stopPairingScan();
+        schedulePairingRetry("за 15 секунд сканирования подходящий пульт не найден");
+    };
     private int pairingAttemptCount = 0;
 
     private final Runnable pairingRetryTask = this::preparePairingAttempt;
@@ -963,48 +978,161 @@ public final class KeepAliveService extends Service {
 
     private void preparePairingAttempt() {
         if (!pairingRecoveryActive || isRemoteInputConnected()) return;
-        BluetoothDevice remote = getPairingRemote();
-        if (remote == null) {
-            schedulePairingRetry("ожидаю доступность Bluetooth");
-            return;
-        }
-
+        if (pairingScanCallback != null) return;
         try {
-            int state = remote.getBondState();
-            if (state == BluetoothDevice.BOND_BONDED) {
-                pairingRemovalPending = true;
-                pairingAttemptInFlight = false;
-                handler.removeCallbacks(pairingBondTimeoutTask);
-                handler.removeCallbacks(pairingPostBondTask);
-                boolean removed = invokeBondMethod(remote, "removeBond");
-                log("Удаление старого bond штатным Bluetooth API: " + removed +
-                        "; адрес сохранён: " + remote.getAddress());
-                schedulePairingRetry("ожидаю BOND_NONE после removeBond");
+            BluetoothManager manager = getSystemService(BluetoothManager.class);
+            BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+            if (adapter == null || !adapter.isEnabled()) {
+                log("Bluetooth выключен/недоступен; BLE-сканирование отложено.");
+                schedulePairingRetry("ожидаю доступность Bluetooth");
                 return;
             }
-
-            if (state == BluetoothDevice.BOND_BONDING) {
-                pairingRemovalPending = true;
-                boolean canceled = invokeBondMethod(remote, "cancelBondProcess");
-                log("Зависший BOND_BONDING: запрос cancelBondProcess через привилегированный Bluetooth API: " +
-                        canceled);
-                schedulePairingRetry("ожидаю завершение отмены BOND_BONDING");
+            pairingScanner = adapter.getBluetoothLeScanner();
+            if (pairingScanner == null) {
+                log("BluetoothLeScanner недоступен.");
+                schedulePairingRetry("BLE scanner недоступен");
                 return;
             }
-
-            pairingRemovalPending = false;
-            startBondAttempt(remote);
+            pairingScanSeen.clear();
+            pairingScanCallback = new ScanCallback() {
+                @Override public void onScanResult(int callbackType, ScanResult result) {
+                    if (result != null) handler.post(() -> handlePairingScanResult(result));
+                }
+                @Override public void onBatchScanResults(java.util.List<ScanResult> results) {
+                    if (results == null) return;
+                    for (ScanResult result : results) {
+                        if (result != null) handler.post(() -> handlePairingScanResult(result));
+                    }
+                }
+                @Override public void onScanFailed(int errorCode) {
+                    handler.post(() -> {
+                        log("BLE-сканирование завершилось с ошибкой: " + errorCode);
+                        stopPairingScan();
+                        schedulePairingRetry("ошибка BLE-сканирования " + errorCode);
+                    });
+                }
+            };
+            ScanSettings settings = new ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .setReportDelay(0L)
+                    .build();
+            pairingScanner.startScan(null, settings, pairingScanCallback);
+            log("Запущено BLE-сканирование рядом с ТВ; ищу SONY TV VRC 001 / RMF-TX800P и ранее известный адрес.");
+            handler.removeCallbacks(pairingScanTimeoutTask);
+            handler.postDelayed(pairingScanTimeoutTask, 15_000L);
         } catch (SecurityException e) {
-            log("Не удалось прочитать состояние bond: " + e);
-            schedulePairingRetry("ошибка чтения bond state");
+            stopPairingScan();
+            log("Нет BLUETOOTH_SCAN для поиска пульта: " + e);
+            schedulePairingRetry("нет разрешения BLUETOOTH_SCAN");
+        } catch (Exception e) {
+            stopPairingScan();
+            log("Не удалось запустить BLE-сканирование: " + e);
+            schedulePairingRetry("ошибка запуска BLE-сканирования");
         }
+    }
+
+    private void handlePairingScanResult(ScanResult result) {
+        if (!pairingRecoveryActive || isRemoteInputConnected() || result == null) return;
+        BluetoothDevice device = result.getDevice();
+        if (device == null) return;
+        ScanRecord record = result.getScanRecord();
+        String deviceName = record == null ? null : record.getDeviceName();
+        try {
+            if (deviceName == null || deviceName.isEmpty()) deviceName = device.getName();
+        } catch (SecurityException ignored) {}
+        String address = device.getAddress();
+        String key = address == null ? "unknown" : address.toUpperCase(Locale.US);
+        boolean hasManufacturerData = record != null &&
+                record.getManufacturerSpecificData() != null &&
+                record.getManufacturerSpecificData().size() > 0;
+        if (pairingScanSeen.add(key) &&
+                (deviceName != null || hasManufacturerData ||
+                        REMOTE_MAC.equalsIgnoreCase(address))) {
+            log("BLE найден: name=" + deviceName + ", address=" + address +
+                    ", RSSI=" + result.getRssi() + ", adv=" +
+                    describePairingAdvertisement(record) + ".");
+        }
+        if (!isSonyRemoteCandidate(address, deviceName)) return;
+        stopPairingScan();
+        timerPrefs.edit().putString(PREF_PAIRING_REMOTE_MAC, address).apply();
+        log("Найден целевой Sony-пульт по BLE-рекламе; использую адрес из ScanResult: " +
+                address + ", name=" + deviceName + ", RSSI=" + result.getRssi() + ".");
+        try {
+            int state = device.getBondState();
+            if (state == BluetoothDevice.BOND_BONDED) {
+                log("Найденный адрес уже BOND_BONDED; bond не удаляю, ожидаю HID.");
+                pairingAttemptInFlight = false;
+                scheduleHidStateCheck("Sony remote already bonded", 500L);
+                schedulePairingRetry("пульт уже сопряжён, проверяю повторное обнаружение");
+            } else if (state == BluetoothDevice.BOND_BONDING) {
+                log("Найденный адрес уже BOND_BONDING; жду результат текущего сопряжения.");
+                pairingAttemptInFlight = true;
+                handler.removeCallbacks(pairingBondTimeoutTask);
+                handler.postDelayed(pairingBondTimeoutTask, PAIRING_BOND_TIMEOUT_MS);
+            } else {
+                startBondAttempt(device);
+            }
+        } catch (SecurityException e) {
+            log("Не удалось прочитать bond state найденного пульта: " + e);
+            schedulePairingRetry("ошибка чтения bond найденного устройства");
+        }
+    }
+
+    private boolean isSonyRemoteCandidate(String address, String name) {
+        if (address != null && REMOTE_MAC.equalsIgnoreCase(address)) return true;
+        if (name == null) return false;
+        String normalized = name.toUpperCase(Locale.US).replaceAll("[^A-Z0-9]", "");
+        return normalized.equals("SONYTVVRC001") ||
+                normalized.contains("RMFTX800P") ||
+                normalized.equals("VRC001");
+    }
+
+    private String describePairingAdvertisement(ScanRecord record) {
+        if (record == null) return "no-record";
+        StringBuilder value = new StringBuilder();
+        try {
+            android.util.SparseArray<byte[]> manufacturers = record.getManufacturerSpecificData();
+            for (int i = 0; manufacturers != null && i < manufacturers.size(); i++) {
+                if (value.length() > 0) value.append(",");
+                value.append("mfg:").append(Integer.toHexString(manufacturers.keyAt(i))).append("=");
+                byte[] data = manufacturers.valueAt(i);
+                for (int j = 0; data != null && j < Math.min(data.length, 12); j++) {
+                    value.append(String.format(Locale.US, "%02X", data[j] & 0xff));
+                }
+            }
+            if (record.getServiceUuids() != null) value.append(" uuids:").append(record.getServiceUuids());
+        } catch (Exception e) {
+            value.append("parse-error:").append(e.getClass().getSimpleName());
+        }
+        return value.length() == 0 ? "no-manufacturer-or-service-data" : value.toString();
+    }
+
+    private void stopPairingScan() {
+        handler.removeCallbacks(pairingScanTimeoutTask);
+        BluetoothLeScanner scanner = pairingScanner;
+        ScanCallback callback = pairingScanCallback;
+        pairingScanCallback = null;
+        if (scanner != null && callback != null) {
+            try { scanner.stopScan(callback); }
+            catch (Exception e) { log("Ошибка остановки BLE-сканирования: " + e); }
+        }
+        pairingScanner = null;
     }
 
     private void startBondAttempt(BluetoothDevice remote) {
         if (!pairingRecoveryActive || isRemoteInputConnected()) return;
         try {
-            if (remote.getBondState() != BluetoothDevice.BOND_NONE) {
-                schedulePairingRetry("устройство ещё не перешло в BOND_NONE");
+            int currentBondState = remote.getBondState();
+            if (currentBondState == BluetoothDevice.BOND_BONDED) {
+                pairingAttemptInFlight = false;
+                handler.removeCallbacks(pairingPostBondTask);
+                handler.postDelayed(pairingPostBondTask, 1000L);
+                log("Найденное BLE-устройство уже сопряжено; bond не удаляю.");
+                return;
+            }
+            if (currentBondState == BluetoothDevice.BOND_BONDING) {
+                pairingAttemptInFlight = true;
+                log("Найденное BLE-устройство уже в BOND_BONDING; не запускаю второй createBond.");
                 return;
             }
             pairingAttemptCount++;
@@ -1104,11 +1232,9 @@ public final class KeepAliveService extends Service {
         try {
             int state = remote.getBondState();
             if (state == BluetoothDevice.BOND_BONDED) {
-                pairingRemovalPending = true;
-                boolean removed = invokeBondMethod(remote, "removeBond");
-                log("Bond есть, но HID за 30 секунд не появился; удаляю его (" + removed +
-                        ") и повторяю штатное сопряжение.");
-                schedulePairingRetry("повтор после отсутствия HID");
+                pairingAttemptInFlight = false;
+                log("Bond сохранён, но HID за 30 секунд не появился; bond не удаляю. Повторно ищу пульт и жду HID.");
+                schedulePairingRetry("bond сохранён, HID пока не появился");
             } else if (state == BluetoothDevice.BOND_NONE) {
                 pairingAttemptInFlight = false;
                 schedulePairingRetry("bond исчез до появления HID");
@@ -1147,6 +1273,7 @@ public final class KeepAliveService extends Service {
 
     private void completePairingRecovery() {
         if (!pairingRecoveryActive) return;
+        stopPairingScan();
         pairingRecoveryActive = false;
         pairingRecoveryRequested = false;
         pairingRemovalPending = false;
@@ -1251,6 +1378,46 @@ public final class KeepAliveService extends Service {
         }
     }
 
+    private Bitmap createOpaquePairingIllustration() {
+        Bitmap source = android.graphics.BitmapFactory.decodeResource(getResources(), R.drawable.pairing_guide);
+        if (source == null) {
+            log("Не удалось декодировать pairing_guide.");
+            return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        }
+        int width = source.getWidth(), height = source.getHeight();
+        int[] pixels = new int[width * height];
+        source.getPixels(pixels, 0, width, 0, 0, width, height);
+        int left = width, top = height, right = -1, bottom = -1;
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                if (Color.alpha(pixels[y * width + x]) > 8) {
+                    left = Math.min(left, x); right = Math.max(right, x);
+                    top = Math.min(top, y); bottom = Math.max(bottom, y);
+                }
+            }
+        }
+        if (right < left || bottom < top) { left = 0; top = 0; right = width - 1; bottom = height - 1; }
+        int outWidth = right - left + 1, outHeight = bottom - top + 1;
+        int[] outputPixels = new int[outWidth * outHeight];
+        final int bgR = 4, bgG = 76, bgB = 112;
+        for (int y = 0; y < outHeight; y++) {
+            for (int x = 0; x < outWidth; x++) {
+                int pixel = pixels[(top + y) * width + left + x];
+                int alpha = Math.min(255, Color.alpha(pixel) * 3 / 2);
+                int inverse = 255 - alpha;
+                int red = (Color.red(pixel) * alpha + bgR * inverse) / 255;
+                int green = (Color.green(pixel) * alpha + bgG * inverse) / 255;
+                int blue = (Color.blue(pixel) * alpha + bgB * inverse) / 255;
+                outputPixels[y * outWidth + x] = Color.rgb(red, green, blue);
+            }
+        }
+        Bitmap output = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888);
+        output.setPixels(outputPixels, 0, outWidth, 0, 0, outWidth, outHeight);
+        source.recycle();
+        log("Иллюстрация сделана непрозрачной и обрезана по видимым границам: " + outWidth + "x" + outHeight + ".");
+        return output;
+    }
+
     private void showRecoveryOverlay(String reason) {
         recoveryRequired = true;
         updateNotification(true);
@@ -1286,14 +1453,9 @@ public final class KeepAliveService extends Service {
                     WindowManager.LayoutParams.MATCH_PARENT));
 
             ImageView illustration = new ImageView(this);
-            illustration.setImageResource(R.drawable.pairing_guide);
-            // Composite any source-image alpha over an opaque TV-blue panel so
-            // launcher tiles can never show through the illustration.
-            GradientDrawable illustrationBackground = new GradientDrawable();
-            illustrationBackground.setColor(Color.rgb(4, 76, 112));
-            illustrationBackground.setCornerRadius(dp(14));
-            illustration.setBackground(illustrationBackground);
-            illustration.setClipToOutline(true);
+            illustration.setImageBitmap(createOpaquePairingIllustration());
+            // Flatten transparency inside the bitmap bounds; no oversized ImageView background.
+            illustration.setBackground(null);
             illustration.setImageAlpha(255);
             illustration.setScaleType(ImageView.ScaleType.FIT_CENTER);
             illustration.setAdjustViewBounds(true);
@@ -1615,6 +1777,7 @@ public final class KeepAliveService extends Service {
     }
 
     @Override public void onDestroy() {
+        stopPairingScan();
         pairingRecoveryActive = false;
         pairingRecoveryRequested = false;
         handler.removeCallbacksAndMessages(null);

@@ -20,8 +20,9 @@ if ! pm path "$PKG" >/dev/null 2>&1; then
 fi
 
 pm grant "$PKG" android.permission.BLUETOOTH_CONNECT
+pm grant "$PKG" android.permission.BLUETOOTH_SCAN
 appops set "$PKG" SYSTEM_ALERT_WINDOW allow
-echo "BLUETOOTH_CONNECT and recovery overlay permissions configured."
+echo "BLUETOOTH_CONNECT, BLUETOOTH_SCAN and recovery overlay permissions configured."
 
 # Start the service only after the permission is granted.
 am start-foreground-service --user 0 -n "$PKG/.KeepAliveService"
