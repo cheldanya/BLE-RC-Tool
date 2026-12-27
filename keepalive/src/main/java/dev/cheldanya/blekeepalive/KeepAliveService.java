@@ -1286,8 +1286,56 @@ public final class KeepAliveService extends Service {
         }
     }
 
+    private void requestHidHostDisconnect(BluetoothDevice remote) {
+        if (remote == null) return;
+        try {
+            BluetoothManager manager = getSystemService(BluetoothManager.class);
+            BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+            if (adapter == null || !adapter.isEnabled()) {
+                log("HID Host disconnect пропущен: Bluetooth adapter недоступен.");
+                return;
+            }
+            boolean accepted = adapter.getProfileProxy(this, new BluetoothProfile.ServiceListener() {
+                @Override public void onServiceConnected(int profile, BluetoothProfile proxy) {
+                    try {
+                        int state = proxy.getConnectionState(remote);
+                        if (state == BluetoothProfile.STATE_CONNECTED ||
+                                state == BluetoothProfile.STATE_CONNECTING ||
+                                state == BluetoothProfile.STATE_DISCONNECTING) {
+                            Method disconnect = proxy.getClass().getMethod(
+                                    "disconnect", BluetoothDevice.class);
+                            Object result = disconnect.invoke(proxy, remote);
+                            log("HID Host profile disconnect(" + remote.getAddress() +
+                                    ") state=" + state + ", result=" + result + ".");
+                        } else {
+                            log("HID Host profile уже не подключён для " + remote.getAddress() +
+                                    " (state=" + state + ").");
+                        }
+                    } catch (Exception e) {
+                        log("Не удалось вызвать HID Host disconnect: " +
+                                e.getClass().getSimpleName() +
+                                (e.getMessage() == null ? "" : " — " + e.getMessage()));
+                    } finally {
+                        try { adapter.closeProfileProxy(profile, proxy); }
+                        catch (Exception e) { log("Ошибка закрытия HID Host proxy: " + e); }
+                    }
+                }
+
+                @Override public void onServiceDisconnected(int profile) {
+                    log("HID Host profile service отключился во время teardown.");
+                }
+            }, 4 /* INPUT_DEVICE / HID_HOST */);
+            log("Запрос HID Host profile proxy для принудительного disconnect: " + accepted + ".");
+        } catch (SecurityException e) {
+            log("Нет доступа к HID Host profile disconnect: " + e);
+        } catch (Exception e) {
+            log("Ошибка запроса HID Host profile disconnect: " + e);
+        }
+    }
+
     private boolean requestPairingTeardown(BluetoothDevice remote, String reason) {
         if (!pairingRecoveryActive || remote == null) return false;
+        requestHidHostDisconnect(remote);
         try {
             int state = remote.getBondState();
             if (state == BluetoothDevice.BOND_NONE) {
