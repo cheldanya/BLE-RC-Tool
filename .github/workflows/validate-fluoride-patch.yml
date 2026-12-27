@@ -24,6 +24,9 @@ jobs:
             https://github.com/LineageOS/android_packages_modules_Bluetooth.git \
             "$RUNNER_TEMP/Bluetooth"
 
+      - name: Validate build script syntax
+        run: bash -n patches/lineage-21.0-fluoride/build-fluoride.sh
+
       - name: Verify and apply patch
         run: |
           cd "$RUNNER_TEMP/Bluetooth"
