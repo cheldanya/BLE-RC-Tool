@@ -57,8 +57,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.util.Log;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -87,6 +89,7 @@ public final class KeepAliveService extends Service {
     private static final String PREF_FAILURE_PENDING = "gatt_failure_pending";
     private static final String PREF_FAILURE_DISMISSED = "gatt_failure_dismissed";
     private static final String PREF_FAILURE_ELIGIBLE = "gatt_failure_eligible";
+    private static final String PREF_HID_REPORT_MAP_BOOT_ID = "hid_report_map_boot_id";
     private static final int INTERVAL_ALARM_REQUEST = 18030;
 
     // Previously confirmed paired Sony remote. No BLE scan is performed.
@@ -139,6 +142,8 @@ public final class KeepAliveService extends Service {
     private BluetoothGattCharacteristic pendingHidReportMapRead;
     private BluetoothGattDescriptor pendingHidReportReferenceRead;
     private boolean hidProbeActive = false;
+    private boolean hidProbeReadReportMap = false;
+    private boolean hidReportMapAttemptedThisProcess = false;
     private boolean hidControlPointWritePending = false;
     private final Runnable hidProbeTimeoutTask = () -> {
         if (hidProbeActive) {
@@ -150,7 +155,7 @@ public final class KeepAliveService extends Service {
         if (hidProbeActive && hidControlPointWritePending) {
             hidControlPointWritePending = false;
             log("Нет callback для HID Control Point Write Without Response; продолжаю чтение Report Map.");
-            readHidReportMap();
+            continueHidKeepaliveProbe();
         }
     };
     private WindowManager windowManager;
@@ -236,6 +241,12 @@ public final class KeepAliveService extends Service {
                 if (!pairingRecoveryActive) pairingRecoveryRequested = false;
                 recoveryRequired = false;
                 updateNotification(false);
+                if (!pairingRecoveryActive && gatt == null &&
+                        !connectionInProgress && !gattAttempted) {
+                    handler.removeCallbacks(initialConnectTask);
+                    handler.postDelayed(initialConnectTask, 1500L);
+                    log("HID уже присутствует после старта системы; запускаю начальную GATT-диагностику.");
+                }
             }
         } else {
             handler.removeCallbacks(hidConnectedStableTask);
@@ -399,7 +410,8 @@ public final class KeepAliveService extends Service {
         }
 
         log("Сервис запущен. HID-контроль независим; таймер GATT использует elapsedRealtime с учётом сна.");
-        log("Следующая контрольная точка: " + POLL_INTERVAL_MS / 60000L + " минут от запуска/последнего READ.");
+        log("Контроль каждые " + POLL_INTERVAL_MS / 60000L +
+                " минут: Battery READ + HID Exit Suspend; Report Map читается один раз за загрузку Android.");
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -583,7 +595,7 @@ public final class KeepAliveService extends Service {
                 handler.removeCallbacks(hidControlPointCallbackTimeoutTask);
                 log("HID Control Point Exit Suspend write callback: status=" + status +
                         " (0x" + String.format(Locale.US, "%02X", status) + ").");
-                readHidReportMap();
+                continueHidKeepaliveProbe();
             });
         }
 
@@ -622,7 +634,7 @@ public final class KeepAliveService extends Service {
                             .putBoolean(PREF_FAILURE_DISMISSED, false)
                             .apply();
                     hideGattFailureOverlay();
-                    if (intervalCycleActive) beginHidKeepaliveProbe();
+                    beginHidKeepaliveProbe();
                 } else {
                     handleGattAttemptFailure("READ 0x2A19 вернул нестандартное значение " + level, -1);
                 }
@@ -643,28 +655,32 @@ public final class KeepAliveService extends Service {
     }
 
     /**
-     * Periodic, protocol-defined HID check. Exit Suspend is a standard HID Control
-     * Point command (0x01); it is not a keypress and does not synthesize HID Input.
-     * The Report Map and Report Reference are read for analysis. No HID Output
-     * payload is written until its report ID, type and length are known.
+     * Run Exit Suspend after every successful 30-minute battery read.
+     * HID Report Map and Output Report Reference are captured only once per boot.
+     * Exit Suspend is a protocol command, not a keypress or synthetic HID Input.
      */
     private void beginHidKeepaliveProbe() {
-        if (!intervalCycleActive) return;
+        if (hidProbeActive) return;
         if (gatt == null) {
             log("HID probe пропущен: GATT-клиент отсутствует.");
-            completeIntervalCycle();
+            if (intervalCycleActive) completeIntervalCycle();
             return;
         }
         BluetoothGattService hidService = gatt.getService(HID_SERVICE);
         if (hidService == null) {
             log("HID Service 0x1812 не найдена в этом GATT-сеансе; дополнительный HID probe пропущен.");
-            completeIntervalCycle();
+            if (intervalCycleActive) completeIntervalCycle();
             return;
         }
 
         hidProbeActive = true;
+        hidProbeReadReportMap = shouldReadHidReportMapThisBoot();
         handler.removeCallbacks(hidProbeTimeoutTask);
         handler.postDelayed(hidProbeTimeoutTask, HID_PROBE_TIMEOUT_MS);
+
+        if (!hidProbeReadReportMap) {
+            log("HID Report Map уже запрашивалась в этой загрузке Android; повторно её не читаю.");
+        }
 
         BluetoothGattCharacteristic controlPoint =
                 hidService.getCharacteristic(HID_CONTROL_POINT);
@@ -690,7 +706,7 @@ public final class KeepAliveService extends Service {
                                 HID_CONTROL_POINT_CALLBACK_TIMEOUT_MS);
                         return;
                     }
-                    log("Android не принял HID Control Point Exit Suspend; перехожу к чтению Report Map.");
+                    log("Android не принял HID Control Point Exit Suspend.");
                 } catch (Exception e) {
                     log("HID Control Point Exit Suspend не отправлен: " +
                             e.getClass().getSimpleName() + " — " + e.getMessage());
@@ -701,17 +717,68 @@ public final class KeepAliveService extends Service {
         } else {
             log("HID Control Point 0x2A4C отсутствует.");
         }
-        readHidReportMap();
+        continueHidKeepaliveProbe();
+    }
+
+    private void continueHidKeepaliveProbe() {
+        if (!hidProbeActive) return;
+        if (hidProbeReadReportMap) {
+            readHidReportMap();
+        } else {
+            finishHidProbe();
+        }
+    }
+
+    private String currentBootIdentity() {
+        try (BufferedReader reader = new BufferedReader(
+                new FileReader("/proc/sys/kernel/random/boot_id"))) {
+            String id = reader.readLine();
+            if (id != null && !id.trim().isEmpty()) return "boot-id:" + id.trim();
+        } catch (Exception ignored) {
+            // Fall back to Android's monotonically increasing boot counter below.
+        }
+        int count = currentBootCount();
+        return count >= 0 ? "boot-count:" + count : null;
+    }
+
+    private boolean shouldReadHidReportMapThisBoot() {
+        if (hidReportMapAttemptedThisProcess) return false;
+        String bootId = currentBootIdentity();
+        if (bootId == null) {
+            log("Не удалось определить ID загрузки; ограничу чтение Report Map одним запросом за время жизни сервиса.");
+            return true;
+        }
+        String saved = timerPrefs == null ? "" :
+                timerPrefs.getString(PREF_HID_REPORT_MAP_BOOT_ID, "");
+        return !bootId.equals(saved);
+    }
+
+    private void markHidReportMapAttemptedThisBoot() {
+        hidReportMapAttemptedThisProcess = true;
+        String bootId = currentBootIdentity();
+        if (bootId != null && timerPrefs != null) {
+            timerPrefs.edit().putString(PREF_HID_REPORT_MAP_BOOT_ID, bootId).apply();
+        }
     }
 
     private void readHidReportMap() {
         if (!hidProbeActive || gatt == null) return;
+        if (!hidProbeReadReportMap) {
+            finishHidProbe();
+            return;
+        }
+        // Persist the attempt before starting the ATT operation, so service restarts
+        // cannot repeatedly query the same map during this Android boot.
+        markHidReportMapAttemptedThisBoot();
+
         BluetoothGattService hidService = gatt.getService(HID_SERVICE);
         BluetoothGattCharacteristic reportMap = hidService == null
                 ? null : hidService.getCharacteristic(HID_REPORT_MAP);
         if (reportMap == null ||
                 (reportMap.getProperties() & BluetoothGattCharacteristic.PROPERTY_READ) == 0) {
-            log("HID Report Map 0x2A4B недоступна для READ.");
+            String reason = "HID Report Map 0x2A4B отсутствует или не поддерживает READ.";
+            log(reason);
+            saveHidReportMapText(reason + "\n");
             readHidOutputReportReference();
             return;
         }
@@ -719,16 +786,20 @@ public final class KeepAliveService extends Service {
         pendingHidReportMapRead = reportMap;
         try {
             if (gatt.readCharacteristic(reportMap)) {
-                log("Отправлен privileged GATT READ HID Report Map 0x2A4B.");
+                log("Отправлен privileged GATT READ HID Report Map 0x2A4B; результат сохраню в hid-report-map.txt.");
             } else {
                 pendingHidReportMapRead = null;
-                log("Android не принял READ HID Report Map 0x2A4B.");
+                String reason = "Android не принял READ HID Report Map 0x2A4B.";
+                log(reason);
+                saveHidReportMapText(reason + "\n");
                 readHidOutputReportReference();
             }
         } catch (Exception e) {
             pendingHidReportMapRead = null;
-            log("READ HID Report Map завершился исключением: " +
-                    e.getClass().getSimpleName() + " — " + e.getMessage());
+            String reason = "READ HID Report Map exception: " +
+                    e.getClass().getSimpleName() + " — " + e.getMessage();
+            log(reason);
+            saveHidReportMapText(reason + "\n");
             readHidOutputReportReference();
         }
     }
@@ -748,10 +819,13 @@ public final class KeepAliveService extends Service {
                     hex.append(String.format(Locale.US, "%02X", copy[i] & 0xFF));
                 }
                 log("HID Report Map READ OK: " + copy.length + " bytes; HEX=" + hex +
-                        (copy.length > limit ? " … (обрезано до 256 байт)" : ""));
+                        (copy.length > limit ? " … (подробная карта сохранена в файле)" : ""));
+                saveHidReportMap(copy);
             } else {
-                log("HID Report Map READ error: status=" + status +
-                        " (0x" + String.format(Locale.US, "%02X", status) + ").");
+                String reason = "HID Report Map READ error: status=" + status +
+                        " (0x" + String.format(Locale.US, "%02X", status) + ").";
+                log(reason);
+                saveHidReportMapText(reason + "\n");
             }
             readHidOutputReportReference();
         });
@@ -819,16 +893,70 @@ public final class KeepAliveService extends Service {
                 String type = reportType == 1 ? "Input" :
                         reportType == 2 ? "Output" :
                         reportType == 3 ? "Feature" : "unknown";
-                log("HID Report Reference 0x2908: reportId=" + reportId +
+                String detail = "HID Report Reference 0x2908: reportId=" + reportId +
                         ", reportType=" + reportType + " (" + type + "), raw=" +
-                        String.format(Locale.US, "%02X %02X", copy[0] & 0xFF, copy[1] & 0xFF) + ".");
+                        String.format(Locale.US, "%02X %02X", copy[0] & 0xFF, copy[1] & 0xFF) + ".";
+                log(detail);
+                appendHidReportMapDetails(detail + "\n");
             } else {
-                log("READ Report Reference завершился ошибкой: status=" + status +
-                        ", bytes=" + (copy == null ? 0 : copy.length) + ".");
+                String detail = "READ Report Reference error: status=" + status +
+                        ", bytes=" + (copy == null ? 0 : copy.length) + ".";
+                log(detail);
+                appendHidReportMapDetails(detail + "\n");
             }
             log("HID Output Report не записываю до анализа Report Map: неизвестные байты могут изменить состояние пульта.");
             finishHidProbe();
         });
+    }
+
+    private void saveHidReportMap(byte[] map) {
+        if (map == null) return;
+        StringBuilder hex = new StringBuilder(map.length * 3);
+        for (int i = 0; i < map.length; i++) {
+            if (i > 0) hex.append(' ');
+            hex.append(String.format(Locale.US, "%02X", map[i] & 0xFF));
+        }
+        String timestamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                .format(new Date());
+        String content = "Sony VRC 001 HID Report Map\\n" +
+                "Captured: " + timestamp + "\\n" +
+                "Remote: " + REMOTE_MAC + "\\n" +
+                "Characteristic: 0x2A4B\\n" +
+                "Length: " + map.length + " bytes\\n" +
+                "HEX:\\n" + hex + "\\n";
+        saveHidReportMapText(content);
+        try {
+            File raw = new File(getFilesDir(), "hid-report-map.bin");
+            try (FileOutputStream stream = new FileOutputStream(raw, false)) {
+                stream.write(map);
+            }
+            log("Полная HID Report Map сохранена: raw=" + raw.getAbsolutePath() + ".");
+        } catch (Exception e) {
+            log("Не удалось сохранить бинарную HID Report Map: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void saveHidReportMapText(String content) {
+        try {
+            File file = new File(getFilesDir(), "hid-report-map.txt");
+            try (FileOutputStream stream = new FileOutputStream(file, false)) {
+                stream.write(content.getBytes(StandardCharsets.UTF_8));
+            }
+            log("Файл HID Report Map: " + file.getAbsolutePath() + ".");
+        } catch (Exception e) {
+            log("Не удалось сохранить HID Report Map TXT: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void appendHidReportMapDetails(String content) {
+        try {
+            File file = new File(getFilesDir(), "hid-report-map.txt");
+            try (FileOutputStream stream = new FileOutputStream(file, true)) {
+                stream.write(content.getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Exception e) {
+            log("Не удалось добавить Report Reference в TXT: " + e.getClass().getSimpleName());
+        }
     }
 
     private void finishHidProbe() {
@@ -838,6 +966,7 @@ public final class KeepAliveService extends Service {
         hidControlPointWritePending = false;
         pendingHidReportMapRead = null;
         pendingHidReportReferenceRead = null;
+        hidProbeReadReportMap = false;
         if (intervalCycleActive) {
             log("Дополнительный HID probe завершён; следующий 30-минутный цикл назначен.");
             completeIntervalCycle();
