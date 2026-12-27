@@ -231,7 +231,12 @@ diff --git a/system/stack/test/stack_include_test.cc b/system/stack/test/stack_i
  class StackIncludeTest : public ::testing::Test {
   protected:
    void SetUp() override {}
-@@ -61,4 +62,10 @@
+@@ -56,9 +57,15 @@
+ TEST_F(StackIncludeTest, dev_class_text) {
+   int mn = 0xff;
+   int mj = 0xff;
+   int sv = 0xffff;
+   DEV_CLASS dev_class;
    FIELDS_TO_COD(dev_class, mn, mj, sv);
    ASSERT_STREQ("31-252-65472", dev_class_text(dev_class).c_str());
  }
