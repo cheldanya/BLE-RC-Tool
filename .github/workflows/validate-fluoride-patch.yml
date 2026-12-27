@@ -21,7 +21,7 @@ jobs:
       - name: Fetch matching LineageOS 21 Fluoride sources
         run: |
           git clone --depth 1 --branch lineage-21.0 \
-            https://github.com/LineageOS-TV-x86/android_packages_modules_Bluetooth.git \
+            https://github.com/LineageOS/android_packages_modules_Bluetooth.git \
             "$RUNNER_TEMP/Bluetooth"
 
       - name: Verify and apply patch
