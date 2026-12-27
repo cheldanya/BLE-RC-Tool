@@ -1010,8 +1010,8 @@ public final class KeepAliveService extends Service {
             pairingAttemptCount++;
             pairingRemovalPending = false;
             pairingAttemptInFlight = true;
-            boolean started = remote.createBond(BluetoothDevice.TRANSPORT_LE);
-            log("createBond(TRANSPORT_LE), попытка #" + pairingAttemptCount +
+            boolean started = remote.createBond();
+            log("createBond() через штатный выбор транспорта, попытка #" + pairingAttemptCount +
                     ", результат запуска=" + started + ".");
             if (!started) {
                 pairingAttemptInFlight = false;
