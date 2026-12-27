@@ -44,6 +44,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.util.Log;
@@ -82,7 +83,7 @@ public final class KeepAliveService extends Service {
     private static final int REMOTE_VENDOR_ID = 0x054c;
     private static final int REMOTE_PRODUCT_ID = 0x0c99;
     private static final long HID_DISCONNECT_GRACE_MS = 2500L;
-    private static final long HID_CONNECTED_STABLE_MS = 7000L;
+    private static final long HID_CONNECTED_STABLE_MS = 10_000L;
     private static final int MAX_INTERVAL_CYCLE_ATTEMPTS = 2;
     private static final UUID BATTERY_SERVICE =
             UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb");
@@ -109,6 +110,7 @@ public final class KeepAliveService extends Service {
     private WindowManager windowManager;
     private InputManager inputManager;
     private View recoveryOverlay;
+    private ProgressBar recoveryProgressIndicator;
     private boolean inputListenerRegistered = false;
     private boolean recoveryVisible = false;
     private String pendingHidCheckReason = "startup";
@@ -139,6 +141,11 @@ public final class KeepAliveService extends Service {
         boolean connected = isRemoteInputConnected();
         if (connected) {
             if (recoveryVisible) {
+                if (recoveryProgressIndicator != null &&
+                        recoveryProgressIndicator.getVisibility() != View.VISIBLE) {
+                    recoveryProgressIndicator.setVisibility(View.VISIBLE);
+                    log("HID обнаружен; показываю индикатор подключения до закрытия экрана.");
+                }
                 if (!hidStableCheckPending) {
                     hidStableCheckPending = true;
                     log("HID появился; жду стабильного соединения " +
@@ -1019,6 +1026,17 @@ public final class KeepAliveService extends Service {
             pill.setStroke(dp(1), Color.argb(62, 220, 207, 181));
             statusPill.setBackground(pill);
             header.addView(statusPill);
+            ProgressBar progress = new ProgressBar(this, null,
+                    android.R.attr.progressBarStyleSmall);
+            progress.setIndeterminate(true);
+            if (Build.VERSION.SDK_INT >= 21) {
+                progress.setIndeterminateTintList(
+                        android.content.res.ColorStateList.valueOf(Color.rgb(104, 211, 235)));
+            }
+            progress.setVisibility(View.GONE);
+            LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(dp(28), dp(28));
+            progressParams.leftMargin = dp(12);
+            header.addView(progress, progressParams);
             glass.addView(header, wrapCenter());
 
             TextView heading = textView("Подключение пульта", 31,
@@ -1104,6 +1122,7 @@ public final class KeepAliveService extends Service {
 
             windowManager.addView(scrim, params);
             recoveryOverlay = scrim;
+            recoveryProgressIndicator = progress;
             recoveryVisible = true;
             log("Полноэкранный экран подключения показан с Gemini-иллюстрацией; комбинация Assistant + Home и дистанция 20 см продублированы текстом.");
         } catch (SecurityException e) {
@@ -1152,6 +1171,7 @@ public final class KeepAliveService extends Service {
             }
         }
         recoveryOverlay = null;
+        recoveryProgressIndicator = null;
         recoveryVisible = false;
     }
 
