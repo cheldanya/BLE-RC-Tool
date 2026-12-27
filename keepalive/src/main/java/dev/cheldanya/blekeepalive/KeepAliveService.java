@@ -1008,6 +1008,10 @@ public final class KeepAliveService extends Service {
 
             ImageView illustration = new ImageView(this);
             illustration.setImageResource(R.drawable.pairing_guide);
+            // Composite any source-image alpha over an opaque TV-blue panel so
+            // launcher tiles can never show through the illustration.
+            illustration.setBackgroundColor(Color.rgb(4, 76, 112));
+            illustration.setImageAlpha(255);
             illustration.setScaleType(ImageView.ScaleType.FIT_CENTER);
             illustration.setAdjustViewBounds(true);
             illustration.setContentDescription(
@@ -1020,7 +1024,7 @@ public final class KeepAliveService extends Service {
             LinearLayout glass = new LinearLayout(this);
             glass.setOrientation(LinearLayout.VERTICAL);
             glass.setGravity(Gravity.CENTER_VERTICAL);
-            glass.setPadding(dp(32), dp(24), dp(32), dp(24));
+            glass.setPadding(dp(24), dp(18), dp(24), dp(18));
             GradientDrawable glassBackground = new GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
                     new int[] { Color.argb(226, 31, 40, 51), Color.argb(218, 24, 32, 42) });
@@ -1031,8 +1035,8 @@ public final class KeepAliveService extends Service {
 
             LinearLayout.LayoutParams glassParams = new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.MATCH_PARENT, 1.0f);
-            glassParams.topMargin = dp(28);
-            glassParams.bottomMargin = dp(28);
+            glassParams.topMargin = dp(16);
+            glassParams.bottomMargin = dp(16);
             layout.addView(glass, glassParams);
 
             LinearLayout header = new LinearLayout(this);
@@ -1066,16 +1070,16 @@ public final class KeepAliveService extends Service {
             header.addView(progress, progressParams);
             glass.addView(header, wrapCenter());
 
-            TextView heading = textView("Подключение пульта", 31,
+            TextView heading = textView("Подключение пульта", 25,
                     Color.rgb(246, 247, 249), true);
             heading.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams headingParams = wrapCenter();
-            headingParams.topMargin = dp(20);
+            headingParams.topMargin = dp(12);
             glass.addView(heading, headingParams);
 
             TextView subtitle = textView(
-                    "Поднесите пульт примерно на 20 см к телевизору и одновременно удерживайте Google Assistant и Home.",
-                    18, Color.rgb(202, 210, 219), false);
+                    "Пульт — примерно в 20 см от ТВ. Одновременно зажмите Assistant и Volume −.",
+                    16, Color.rgb(202, 210, 219), false);
             subtitle.setGravity(Gravity.CENTER_VERTICAL);
             subtitle.setLineSpacing(dp(3), 1.0f);
             LinearLayout.LayoutParams subtitleParams = wrapCenter();
@@ -1086,14 +1090,14 @@ public final class KeepAliveService extends Service {
             keys.setOrientation(LinearLayout.HORIZONTAL);
             keys.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams keysParams = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(96));
-            keysParams.topMargin = dp(24);
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(82));
+            keysParams.topMargin = dp(16);
             glass.addView(keys, keysParams);
 
             LinearLayout assistantCard = createGlassKeyCard("ЦВЕТНАЯ КНОПКА",
-                    "Google Assistant", "держать", true);
-            LinearLayout volumeCard = createGlassKeyCard("КНОПКА ДОМОЙ",
-                    "Home", "держать", false);
+                    "Assistant", "зажать", true);
+            LinearLayout volumeCard = createGlassKeyCard("ГРОМКОСТЬ −",
+                    "Volume −", "зажать", false);
             LinearLayout.LayoutParams keyCardParams = new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.MATCH_PARENT, 1.0f);
             keyCardParams.rightMargin = dp(12);
@@ -1102,19 +1106,19 @@ public final class KeepAliveService extends Service {
                     LinearLayout.LayoutParams.MATCH_PARENT, 1.0f);
             keys.addView(volumeCard, volumeParams);
 
-            TextView duration = textView("Удерживайте Google Assistant + Home около 2 секунд.",
-                    16, Color.rgb(230, 233, 237), true);
+            TextView duration = textView("Зажмите обе кнопки примерно на 2 секунды.",
+                    15, Color.rgb(230, 233, 237), true);
             duration.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams durationParams = wrapCenter();
-            durationParams.topMargin = dp(19);
+            durationParams.topMargin = dp(12);
             glass.addView(duration, durationParams);
 
             View separator = new View(this);
             separator.setBackgroundColor(Color.argb(38, 230, 237, 243));
             LinearLayout.LayoutParams separatorParams = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
-            separatorParams.topMargin = dp(22);
-            separatorParams.bottomMargin = dp(17);
+            separatorParams.topMargin = dp(14);
+            separatorParams.bottomMargin = dp(10);
             glass.addView(separator, separatorParams);
 
             LinearLayout footer = new LinearLayout(this);
@@ -1124,8 +1128,8 @@ public final class KeepAliveService extends Service {
             dot.setGravity(Gravity.CENTER);
             footer.addView(dot, new LinearLayout.LayoutParams(dp(24), dp(28)));
             TextView waiting = textView(
-                    "Ожидание подключения… Экран исчезнет автоматически, когда пульт подключится.",
-                    14, Color.rgb(185, 196, 207), false);
+                    "Ожидание HID-подключения…",
+                    13, Color.rgb(185, 196, 207), false);
             waiting.setGravity(Gravity.CENTER_VERTICAL);
             footer.addView(waiting, new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
@@ -1154,7 +1158,7 @@ public final class KeepAliveService extends Service {
             recoveryOverlay = scrim;
             recoveryProgressIndicator = progress;
             recoveryVisible = true;
-            log("Полноэкранный экран подключения показан с Gemini-иллюстрацией; комбинация Assistant + Home и дистанция 20 см продублированы текстом.");
+            log("Экран подключения показан: непрозрачная Gemini-иллюстрация, Assistant + Volume −, короткая инструкция.");
         } catch (SecurityException e) {
             log("Не удалось показать overlay: " + e);
         } catch (Exception e) {
