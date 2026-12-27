@@ -43,6 +43,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.util.Log;
@@ -971,10 +972,15 @@ public final class KeepAliveService extends Service {
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT));
 
-            RemoteIllustrationView illustration = new RemoteIllustrationView(this);
-            LinearLayout.LayoutParams remoteParams = new LinearLayout.LayoutParams(dp(300),
-                    LinearLayout.LayoutParams.MATCH_PARENT);
-            remoteParams.rightMargin = dp(36);
+            ImageView illustration = new ImageView(this);
+            illustration.setImageResource(R.drawable.pairing_guide);
+            illustration.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            illustration.setAdjustViewBounds(true);
+            illustration.setContentDescription(
+                    "Иллюстрация подключения пульта: держите его примерно в 20 см от телевизора и одновременно нажмите Google Assistant и Home.");
+            LinearLayout.LayoutParams remoteParams = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.MATCH_PARENT, 1.35f);
+            remoteParams.rightMargin = dp(28);
             layout.addView(illustration, remoteParams);
 
             LinearLayout glass = new LinearLayout(this);
@@ -1023,7 +1029,7 @@ public final class KeepAliveService extends Service {
             glass.addView(heading, headingParams);
 
             TextView subtitle = textView(
-                    "Возьмите пульт и одновременно удерживайте две выделенные кнопки.",
+                    "Поднесите пульт примерно на 20 см к телевизору и одновременно удерживайте Google Assistant и Home.",
                     18, Color.rgb(202, 210, 219), false);
             subtitle.setGravity(Gravity.CENTER_VERTICAL);
             subtitle.setLineSpacing(dp(3), 1.0f);
@@ -1041,8 +1047,8 @@ public final class KeepAliveService extends Service {
 
             LinearLayout assistantCard = createGlassKeyCard("ЦВЕТНАЯ КНОПКА",
                     "Google Assistant", "держать", true);
-            LinearLayout volumeCard = createGlassKeyCard("ЛЕВЫЙ РЕГУЛЯТОР",
-                    "Volume −", "держать", false);
+            LinearLayout volumeCard = createGlassKeyCard("КНОПКА ДОМОЙ",
+                    "Home", "держать", false);
             LinearLayout.LayoutParams keyCardParams = new LinearLayout.LayoutParams(0,
                     LinearLayout.LayoutParams.MATCH_PARENT, 1.0f);
             keyCardParams.rightMargin = dp(12);
@@ -1051,7 +1057,7 @@ public final class KeepAliveService extends Service {
                     LinearLayout.LayoutParams.MATCH_PARENT, 1.0f);
             keys.addView(volumeCard, volumeParams);
 
-            TextView duration = textView("Удерживайте обе кнопки около 2 секунд.",
+            TextView duration = textView("Удерживайте Google Assistant + Home около 2 секунд.",
                     16, Color.rgb(230, 233, 237), true);
             duration.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams durationParams = wrapCenter();
@@ -1099,7 +1105,7 @@ public final class KeepAliveService extends Service {
             windowManager.addView(scrim, params);
             recoveryOverlay = scrim;
             recoveryVisible = true;
-            log("Полноэкранный iOS-style glass экран показан; сам пульт отрисован матовым чёрным и непрозрачным.");
+            log("Полноэкранный экран подключения показан с Gemini-иллюстрацией; комбинация Assistant + Home и дистанция 20 см продублированы текстом.");
         } catch (SecurityException e) {
             log("Не удалось показать overlay: " + e);
         } catch (Exception e) {
@@ -1299,45 +1305,5 @@ public final class KeepAliveService extends Service {
     @Override public IBinder onBind(Intent intent) {
         return null;
     }
-
-    private static final class RemoteIllustrationView extends View {
-        private final Drawable remoteDrawable;
-        private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        RemoteIllustrationView(Context context) {
-            super(context);
-            remoteDrawable = context.getDrawable(R.drawable.remote_rmf_tx800p);
-            setContentDescription("Векторная схема пульта RMF-TX800P целиком: YouTube, Netflix, YouTube Music и Prime Video; выделены Assistant и Volume минус");
-            labelPaint.setColor(Color.rgb(226, 230, 235));
-            labelPaint.setTextAlign(Paint.Align.CENTER);
-            labelPaint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-            labelPaint.setTextSize(10f);
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            if (remoteDrawable == null) return;
-            float scale = Math.min(getWidth() / 280f, getHeight() / 1000f);
-            float left = (getWidth() - 280f * scale) / 2f;
-            float top = (getHeight() - 1000f * scale) / 2f;
-            canvas.save();
-            canvas.translate(left, top);
-            canvas.scale(scale, scale);
-            remoteDrawable.setBounds(0, 0, 280, 1000);
-            remoteDrawable.draw(canvas);
-
-            // The real remote has two dedicated shortcut rows at its lower end.
-            // Neutral text labels preserve the button layout without copying brand artwork.
-            canvas.drawText("YouTube", 103, 889, labelPaint);
-            labelPaint.setColor(Color.rgb(210, 105, 96));
-            canvas.drawText("NETFLIX", 180, 889, labelPaint);
-            labelPaint.setColor(Color.rgb(226, 230, 235));
-            labelPaint.setTextSize(8.5f);
-            canvas.drawText("YouTube Music", 105, 931, labelPaint);
-            canvas.drawText("prime video", 181, 931, labelPaint);
-            canvas.restore();
-        }
-    }
-
 
 }
