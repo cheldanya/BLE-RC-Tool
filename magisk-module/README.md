@@ -4,7 +4,7 @@ A minimal Magisk module for the paired Sony BLE remote.
 
 ## What it does
 - Shows a full-screen Gemini-generated pairing guide when the already-paired remote requires recovery; the artwork shows Google Assistant + Home and an approximately 20 cm distance from the TV.
-- The guide artwork is bundled in the helper APK at `keepalive/src/main/res/drawable-nodpi/pairing_guide.jpg`.
+- The guide artwork is bundled in the helper APK at `keepalive/src/main/res/drawable-nodpi/pairing_guide.webp`.
 
 - Installs a tiny helper APK systemlessly; it has no launcher activity or UI.
 - Starts one Android `connectedDevice` foreground service at boot from the Magisk service script.
