@@ -588,12 +588,6 @@ public final class KeepAliveService extends Service {
         }
 
         @Override public void onDescriptorRead(BluetoothGatt source,
-                BluetoothGattDescriptor descriptor, int status) {
-            byte[] value = descriptor == null ? null : descriptor.getValue();
-            handleHidReportReferenceRead(source, descriptor, value, status);
-        }
-
-        @Override public void onDescriptorRead(BluetoothGatt source,
                 BluetoothGattDescriptor descriptor, byte[] value, int status) {
             handleHidReportReferenceRead(source, descriptor, value, status);
         }
