@@ -99,7 +99,7 @@ expects a clean, matching Bluetooth module checkout.
 - The expanded seven-file patch passed GitHub Actions against the exact
   `LineageOS/android_packages_modules_Bluetooth` project named by the manifest:
   `git apply --check`, application, and `git diff --check` all passed.
-  [Successful validation run](https://github.com/cheldanya/BLE-RC-Tool/actions/runs/52063499798).
+  [Latest successful validation run](https://github.com/cheldanya/BLE-RC-Tool/actions/runs/52063603619), including `bash -n` on the build script.
 - C++ compilation and native tests are still outstanding.
 - No Bluetooth APEX has been built or installed yet.
 
