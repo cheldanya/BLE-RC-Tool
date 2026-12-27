@@ -195,3 +195,50 @@ diff --git a/system/bta/test/gatt/database_builder_test.cc b/system/bta/test/gat
   * secondary service, that is added to the discovery queue from included service
   * definition. Such service might come out of order.  */
  TEST(DatabaseBuilderTest, SecondaryServiceOutOfOrderTest) {
+diff --git a/system/stack/include/hci_error_code.h b/system/stack/include/hci_error_code.h
+--- a/system/stack/include/hci_error_code.h
++++ b/system/stack/include/hci_error_code.h
+@@ -65,8 +65,9 @@
+   HCI_ERR_ROLE_SWITCH_FAILED = 0x35,
+   HCI_ERR_HOST_BUSY_PAIRING = 0x38,          // stack/btm/btm_sec
+   HCI_ERR_UNACCEPT_CONN_INTERVAL = 0x3B,     // stack/l2cap/l2c_ble
+   HCI_ERR_ADVERTISING_TIMEOUT = 0x3C,        // stack/btm/btm_ble
++  HCI_ERR_MIC_FAILURE = 0x3D,
+   HCI_ERR_CONN_FAILED_ESTABLISHMENT = 0x3E,  // GATT_CONN_FAIL_ESTABLISH
+   HCI_ERR_LIMIT_REACHED = 0x43,              // stack/btm/btm_ble_multi_adv.cc
+ 
+   _HCI_ERR_MAX_ERR = 0x43,
+@@ -114,8 +115,9 @@
+     CASE_RETURN_TEXT(HCI_ERR_ROLE_SWITCH_FAILED);
+     CASE_RETURN_TEXT(HCI_ERR_HOST_BUSY_PAIRING);
+     CASE_RETURN_TEXT(HCI_ERR_UNACCEPT_CONN_INTERVAL);
+     CASE_RETURN_TEXT(HCI_ERR_ADVERTISING_TIMEOUT);
++    CASE_RETURN_TEXT(HCI_ERR_MIC_FAILURE);
+     CASE_RETURN_TEXT(HCI_ERR_CONN_FAILED_ESTABLISHMENT);
+     CASE_RETURN_TEXT(HCI_ERR_LIMIT_REACHED);
+     default:
+       return base::StringPrintf("UNKNOWN[0x%02hx]", error_code);
+diff --git a/system/stack/test/stack_include_test.cc b/system/stack/test/stack_include_test.cc
+--- a/system/stack/test/stack_include_test.cc
++++ b/system/stack/test/stack_include_test.cc
+@@ -16,8 +16,9 @@
+ 
+ #include <gtest/gtest.h>
+ 
+ #include "stack/include/bt_dev_class.h"
++#include "stack/include/hci_error_code.h"
+ 
+ class StackIncludeTest : public ::testing::Test {
+  protected:
+   void SetUp() override {}
+@@ -61,4 +62,10 @@
+   FIELDS_TO_COD(dev_class, mn, mj, sv);
+   ASSERT_STREQ("31-252-65472", dev_class_text(dev_class).c_str());
+ }
+ 
++TEST_F(StackIncludeTest, hci_mic_failure_reason_text) {
++  EXPECT_EQ(HCI_ERR_MIC_FAILURE, to_hci_reason_code(0x3D));
++  EXPECT_EQ("HCI_ERR_MIC_FAILURE",
++            hci_reason_code_text(HCI_ERR_MIC_FAILURE));
++}
++
