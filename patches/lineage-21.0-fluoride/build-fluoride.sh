@@ -23,6 +23,7 @@ declare -A EXPECTED=(
   ["system/bta/test/gatt/database_builder_test.cc"]="05ec747af4fdb5aa384679961d71dcd48b2e91c0"
   ["system/stack/include/hci_error_code.h"]="af6c35281775489882c5060b11b7c9362cc67735"
   ["system/stack/test/stack_include_test.cc"]="8ea07a76563cedab87012466e8cb8022120de472"
+  ["system/gd/hci/acl_manager/le_impl.h"]="946c8e698925e79e4c3adbf490ff10a9426869d4"
 )
 
 for rel in "${!EXPECTED[@]}"; do
