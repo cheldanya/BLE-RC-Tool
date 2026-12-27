@@ -245,12 +245,7 @@ public final class KeepAliveService extends Service {
                 if (!pairingRecoveryActive) pairingRecoveryRequested = false;
                 recoveryRequired = false;
                 updateNotification(false);
-                if (!pairingRecoveryActive && gatt == null &&
-                        !connectionInProgress && !gattAttempted) {
-                    handler.removeCallbacks(initialConnectTask);
-                    handler.postDelayed(initialConnectTask, 1500L);
-                    log("HID уже присутствует после старта системы; запускаю начальную GATT-диагностику.");
-                }
+                scheduleInitialGattIfNeeded();
             }
         } else {
             handler.removeCallbacks(hidConnectedStableTask);
@@ -457,6 +452,15 @@ public final class KeepAliveService extends Service {
         // Check real HID presence immediately; do not wait for GATT timeouts/retries.
         scheduleHidStateCheck("service startup", 900L);
         return START_STICKY;
+    }
+
+    private void scheduleInitialGattIfNeeded() {
+        if (!pairingRecoveryActive && gatt == null &&
+                !connectionInProgress && !gattAttempted) {
+            handler.removeCallbacks(initialConnectTask);
+            handler.postDelayed(initialConnectTask, 1500L);
+            log("HID уже присутствует после старта системы; запускаю начальную GATT-диагностику.");
+        }
     }
 
     private void connectToRemote() {
