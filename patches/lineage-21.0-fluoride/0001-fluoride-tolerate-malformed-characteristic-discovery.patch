@@ -231,9 +231,10 @@ diff --git a/system/stack/test/stack_include_test.cc b/system/stack/test/stack_i
  class StackIncludeTest : public ::testing::Test {
   protected:
    void SetUp() override {}
-@@ -63,0 +64,5 @@
-+TEST_F(StackIncludeTest, hci_mic_failure_reason_text) {
+@@ -61,3 +62,5 @@
+   FIELDS_TO_COD(dev_class, mn, mj, sv);
+   ASSERT_STREQ("31-252-65472", dev_class_text(dev_class).c_str());
 +  EXPECT_EQ(HCI_ERR_MIC_FAILURE, to_hci_reason_code(0x3D));
 +  EXPECT_EQ("HCI_ERR_MIC_FAILURE",
 +            hci_reason_code_text(HCI_ERR_MIC_FAILURE));
-+}
+ }
