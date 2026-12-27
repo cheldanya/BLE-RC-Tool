@@ -348,3 +348,18 @@ diff --git a/system/stack/btm/btm_ble_sec.cc b/system/stack/btm/btm_ble_sec.cc
     * device, but then pair with us using Classing transport while still keeping
     * LE connection. If remote attempts to encrypt the LE connection, we might
     * end up here. We will eventually consolidate both entries, this is to avoid
+diff --git a/system/stack/btm/btm_ble_sec.cc b/system/stack/btm/btm_ble_sec.cc
+--- a/system/stack/btm/btm_ble_sec.cc
++++ b/system/stack/btm/btm_ble_sec.cc
+@@ -22,10 +22,11 @@
+ #include <base/strings/stringprintf.h>
+ #include <bluetooth/log.h>
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <cstring>
+ #include <optional>
+ 
+ #include "btif/include/btif_storage.h"
+ #include "crypto_toolbox/crypto_toolbox.h"
+ #include "device/include/controller.h"
